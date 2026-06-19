@@ -2,7 +2,7 @@
   "name": "lockbox",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Lockbox — first-party card vault: hosted-field capture, transient CVV, and audited card reveal for agentic payment flows.",
   "type": "module",
   "packageManager": "pnpm@10.29.3",

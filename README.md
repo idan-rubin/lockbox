@@ -58,4 +58,4 @@ pnpm test
 
 ## License
 
-UNLICENSED — proprietary.
+[MIT](./LICENSE)
