@@ -1,0 +1,11 @@
+packages:
+  - 'packages/*'
+  - 'apps/*'
+
+# Shared dependency versions (pnpm catalog) — single source of truth for tooling/runtime versions.
+catalog:
+  typescript: ^5.7.2
+  tsup: ^8.3.5
+  vitest: ^2.1.8
+  zod: ^3.24.1
+  '@types/node': ^22.10.5
