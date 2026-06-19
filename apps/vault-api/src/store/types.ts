@@ -1,0 +1,81 @@
+export type ApiKeyKind = 'secret' | 'public';
+
+export interface ApiKeyRecord {
+  id: string;
+  tenantId: string;
+  kind: ApiKeyKind;
+  keyHash: string;
+  mode: string;
+}
+
+export interface CardRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  vaultRef: string;
+  last4: string;
+  brand: string;
+  expMonth: number;
+  expYear: number;
+  cardholderName: string | null;
+  email: string | null;
+  billingLine1: string | null;
+  billingCity: string | null;
+  billingState: string | null;
+  billingZip: string | null;
+  billingCountry: string | null;
+  isDefault: boolean;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MandateRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  product: string;
+  price: string;
+  currency: string;
+  merchant: string;
+  merchantLink: string;
+  productDescription: string;
+  mode: string;
+  requestId: string;
+  createdAt: Date;
+}
+
+export interface RevealTokenRecord {
+  tokenHash: string;
+  tenantId: string;
+  userId: string;
+  mandateId: string;
+  cardId: string;
+  expiresAt: Date;
+  consumedAt: Date | null;
+  createdAt: Date;
+}
+
+/**
+ * Persistence boundary. Implemented in-memory (dev/test) and over Postgres (prod).
+ * Every read/write is scoped by `tenantId` — never trust `userId` alone for isolation.
+ */
+export interface Store {
+  findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
+  insertApiKey(key: ApiKeyRecord): Promise<void>;
+
+  insertCard(card: CardRecord): Promise<void>;
+  getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null>;
+  getCardByIdForTenant(tenantId: string, cardId: string): Promise<CardRecord | null>;
+  listActiveCards(tenantId: string, userId: string): Promise<CardRecord[]>;
+  getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null>;
+  setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void>;
+  deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
+
+  insertMandate(mandate: MandateRecord): Promise<void>;
+  getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;
+
+  insertRevealToken(token: RevealTokenRecord): Promise<void>;
+  getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null>;
+  markRevealTokenConsumed(tokenHash: string, consumedAt: Date): Promise<void>;
+}

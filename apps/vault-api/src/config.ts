@@ -1,0 +1,33 @@
+import { z } from 'zod';
+
+/** Environment configuration, validated at startup. Fail fast on bad config. */
+const configSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  HOST: z.string().default('0.0.0.0'),
+  PORT: z.coerce.number().int().positive().default(8080),
+  LOG_LEVEL: z.string().default('info'),
+
+  // Datastores (optional: when absent, the service uses in-memory stores — dev/test only).
+  DATABASE_URL: z.string().optional(),
+  REDIS_URL: z.string().optional(),
+
+  // Vault provider selection (pluggable; concrete provider is unnamed/config-driven).
+  LOCKBOX_VAULT_PROVIDER: z.enum(['envelope', 'provider-backed']).default('envelope'),
+  LOCKBOX_KMS_KEY_ID: z.string().default('local-dev'),
+  // For the envelope provider in non-production: key material used to derive the local KEK.
+  LOCKBOX_KMS_SECRET: z.string().optional(),
+
+  // Security windows.
+  LOCKBOX_CVV_TTL_MINUTES: z.coerce.number().int().positive().default(60),
+  LOCKBOX_REVEAL_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+
+  // Hosted-fields isolation: origin(s) allowed to call /api/iframe/* and embed the fields.
+  LOCKBOX_IFRAME_ORIGIN: z.string().default('http://localhost:5173'),
+  LOCKBOX_FRAME_ANCESTORS: z.string().default('http://localhost:3000'),
+});
+
+export type Config = z.infer<typeof configSchema>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  return configSchema.parse(env);
+}
