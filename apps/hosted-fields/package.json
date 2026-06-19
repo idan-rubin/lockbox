@@ -1,0 +1,24 @@
+{
+  "name": "@lockbox/hosted-fields",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Lockbox hosted fields — isolated-origin card/CVV entry that posts directly to the vault API.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run",
+    "clean": "rm -rf dist .turbo"
+  },
+  "devDependencies": {
+    "@lockbox/types": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "^6.0.7",
+    "vitest": "catalog:"
+  }
+}

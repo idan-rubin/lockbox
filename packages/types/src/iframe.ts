@@ -80,6 +80,7 @@ export type HostToIframeMessage =
       {
         publicKey: string;
         userId: string;
+        mode: 'collect' | 'cvv';
         sections: CollectionSection[];
         styles?: Record<string, unknown>;
         placeholders?: Record<string, string>;
