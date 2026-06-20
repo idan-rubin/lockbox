@@ -147,7 +147,7 @@ importers:
 
   e2e:
     devDependencies:
-      '@lockbox/wallet':
+      '@idan-rubin/lockbox-wallet':
         specifier: workspace:*
         version: link:../packages/wallet
       '@playwright/test':

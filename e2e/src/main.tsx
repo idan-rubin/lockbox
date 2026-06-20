@@ -1,5 +1,5 @@
-import { CollectForm, CollectionSection, LockboxProvider } from '@lockbox/wallet';
-import '@lockbox/wallet/dist/index.css';
+import { CollectForm, CollectionSection, LockboxProvider } from '@idan-rubin/lockbox-wallet';
+import '@idan-rubin/lockbox-wallet/dist/index.css';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 

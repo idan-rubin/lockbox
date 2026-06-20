@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
-  "description": "End-to-end harness: a host app using @lockbox/wallet driven through the real hosted-fields iframe.",
+  "description": "End-to-end harness: a host app using @idan-rubin/lockbox-wallet driven through the real hosted-fields iframe.",
   "type": "module",
   "scripts": {
     "host": "vite",
@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@lockbox/wallet": "workspace:*",
+    "@idan-rubin/lockbox-wallet": "workspace:*",
     "@playwright/test": "^1.49.1",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
