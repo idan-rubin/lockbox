@@ -245,7 +245,9 @@ export class VaultService {
     if (!card) {
       throw Errors.cardNotFound();
     }
-    await this.deps.store.deactivateCard(tenantId, userId, cardId);
+    // Crypto-shred: remove the PAN and any transient CVV from the vault, then drop our stored
+    // references. For the envelope provider, deactivateCard clearing vault_ref destroys the
+    // wrapped DEK, so the retained ciphertext is unrecoverable.
     const key = cvvKey(tenantId, card.id);
     const session = await this.deps.cvv.get(key, this.deps.clock());
     if (session) {
@@ -253,6 +255,7 @@ export class VaultService {
     }
     await this.deps.cvv.delete(key);
     await this.deps.vault.delete({ tenantId, vaultRef: card.vaultRef });
+    await this.deps.store.deactivateCard(tenantId, userId, cardId);
   }
 
   async setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void> {

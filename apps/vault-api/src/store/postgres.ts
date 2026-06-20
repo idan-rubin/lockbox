@@ -104,7 +104,7 @@ export class PostgresStore implements Store {
   async deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {
     const updated = await this.db
       .update(cards)
-      .set({ isActive: false, isDefault: false, updatedAt: new Date() })
+      .set({ isActive: false, isDefault: false, vaultRef: '', updatedAt: new Date() })
       .where(
         and(
           eq(cards.id, cardId),

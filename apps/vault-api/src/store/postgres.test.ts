@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
-import { drizzle } from 'drizzle-orm/pglite';
+import { eq } from 'drizzle-orm';
+import { drizzle, type PgliteDatabase } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
@@ -9,11 +10,12 @@ import { PostgresStore } from './postgres.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './types.js';
 
 let store: PostgresStore;
+let db: PgliteDatabase<typeof schema>;
 const tenantId = randomUUID();
 
 beforeAll(async () => {
   const client = new PGlite();
-  const db = drizzle(client, { schema });
+  db = drizzle(client, { schema });
   await migrate(db, { migrationsFolder: 'drizzle' });
   store = new PostgresStore(db as unknown as Database);
 });
@@ -68,11 +70,15 @@ describe('PostgresStore', () => {
     expect(def?.id).toBe(card.id);
   });
 
-  it('deactivates a card and refuses a second deactivation', async () => {
-    const card = makeCard();
+  it('deactivates a card, crypto-shreds its vault ref, and refuses a second deactivation', async () => {
+    const card = makeCard({ vaultRef: 'envelope-bundle' });
     await store.insertCard(card);
     expect(await store.deactivateCard(tenantId, 'user-1', card.id)).toBe(true);
     expect(await store.getCard(tenantId, 'user-1', card.id)).toBeNull();
+    // The stored vault reference (which carries the wrapped DEK) must be cleared on delete.
+    const rows = await db.select().from(schema.cards).where(eq(schema.cards.id, card.id));
+    expect(rows[0]?.isActive).toBe(false);
+    expect(rows[0]?.vaultRef).toBe('');
     expect(await store.deactivateCard(tenantId, 'user-1', card.id)).toBe(false);
   });
 

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
@@ -37,8 +38,11 @@ export async function buildApp(options: BuildAppOptions) {
   const cvv = options.cvv ?? new InMemoryCvvStore();
   const clock = options.clock ?? systemClock;
   const vault = createVaultProvider(config);
+  // Production and any persistent deployment must supply LOCKBOX_SESSION_SECRET (enforced in
+  // loadConfig). For in-memory dev/test we fall back to an ephemeral per-process secret rather
+  // than a predictable, identifier-derived value, so tokens can never be forged off a known id.
   const sessions = new SessionSigner(
-    config.LOCKBOX_SESSION_SECRET ?? `dev-${config.LOCKBOX_KMS_KEY_ID}`,
+    config.LOCKBOX_SESSION_SECRET ?? randomBytes(32).toString('hex'),
   );
   const service = new VaultService({
     store,

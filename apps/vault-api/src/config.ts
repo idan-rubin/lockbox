@@ -51,17 +51,33 @@ export type Config = z.infer<typeof configSchema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config = configSchema.parse(env);
-  if (config.NODE_ENV === 'production') {
-    const problems: string[] = [];
+  const problems: string[] = [];
+  const isProd = config.NODE_ENV === 'production';
+  // A configured database means persisted card data, which must never be protected by
+  // predictable, identifier-derived default secrets — hold it to production-grade key custody
+  // regardless of NODE_ENV, so forgetting NODE_ENV=production cannot silently fail open.
+  const persistent = Boolean(config.DATABASE_URL);
+
+  if (isProd) {
     if (!config.DATABASE_URL) problems.push('DATABASE_URL is required');
     if (!config.REDIS_URL) problems.push('REDIS_URL is required');
-    if (!config.LOCKBOX_SESSION_SECRET) problems.push('LOCKBOX_SESSION_SECRET is required');
+  }
+  if (isProd || persistent) {
+    if (!config.LOCKBOX_SESSION_SECRET) {
+      problems.push('LOCKBOX_SESSION_SECRET is required');
+    }
     if (config.LOCKBOX_VAULT_PROVIDER === 'envelope' && config.LOCKBOX_KMS === 'local') {
-      problems.push('LOCKBOX_KMS must not be "local" (use a real KMS such as transit)');
+      if (isProd) {
+        problems.push('LOCKBOX_KMS must not be "local" (use a real KMS such as transit)');
+      } else if (!config.LOCKBOX_KMS_SECRET) {
+        // A persistent dev stack may use the local KMS, but only with explicit key material —
+        // never a KEK derived from the non-secret LOCKBOX_KMS_KEY_ID.
+        problems.push('LOCKBOX_KMS_SECRET is required when persisting with the local KMS');
+      }
     }
-    if (problems.length > 0) {
-      throw new Error(`Invalid production configuration: ${problems.join('; ')}`);
-    }
+  }
+  if (problems.length > 0) {
+    throw new Error(`Invalid configuration: ${problems.join('; ')}`);
   }
   return config;
 }

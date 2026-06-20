@@ -73,6 +73,7 @@ export class InMemoryStore implements Store {
     }
     card.isActive = false;
     card.isDefault = false;
+    card.vaultRef = '';
     card.updatedAt = new Date();
     return Promise.resolve(true);
   }

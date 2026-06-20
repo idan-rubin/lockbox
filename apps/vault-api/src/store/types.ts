@@ -70,6 +70,7 @@ export interface Store {
   listActiveCards(tenantId: string, userId: string): Promise<CardRecord[]>;
   getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null>;
   setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void>;
+  /** Soft-delete + crypto-shred a card: mark inactive and clear the stored vault reference. */
   deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
 
   insertMandate(mandate: MandateRecord): Promise<void>;
