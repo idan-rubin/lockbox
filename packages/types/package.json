@@ -2,7 +2,7 @@
   "name": "@lockbox/types",
   "version": "0.0.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Shared contracts (zod schemas + types) for the lockbox vault API, hosted-fields protocol, and SDK.",
   "type": "module",
   "main": "./dist/index.js",

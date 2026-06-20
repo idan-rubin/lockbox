@@ -23,7 +23,7 @@ Lockbox brings that capability fully in-house, on our terms, just as safely.
 packages/
   types/        @lockbox/types  — zod contracts (API, iframe protocol, SDK props, errors)
   wallet-core/  framework-agnostic SDK core (REST client, iframe controller, postMessage)
-  wallet/       @lockbox/wallet — React SDK (LockboxProvider, CollectForm, CvvCollector, useLockbox)
+  wallet/       @idan-rubin/lockbox-wallet — React SDK (LockboxProvider, CollectForm, CvvCollector, useLockbox)
 apps/
   vault-api/    Fastify service — public v2 API + iframe API, pluggable vault provider
   hosted-fields/ Vite app served from the ISOLATED origin (card data entry)
@@ -58,4 +58,4 @@ pnpm test
 
 ## License
 
-UNLICENSED — proprietary.
+[MIT](./LICENSE)

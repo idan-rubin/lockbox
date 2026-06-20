@@ -1,6 +1,7 @@
 packages:
   - 'packages/*'
   - 'apps/*'
+  - 'e2e'
 
 # Shared dependency versions (pnpm catalog) — single source of truth for tooling/runtime versions.
 catalog:
