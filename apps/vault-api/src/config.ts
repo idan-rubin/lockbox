@@ -16,6 +16,9 @@ const configSchema = z.object({
   LOCKBOX_KMS_KEY_ID: z.string().default('local-dev'),
   // For the envelope provider in non-production: key material used to derive the local KEK.
   LOCKBOX_KMS_SECRET: z.string().optional(),
+  // For the provider-backed vault: the compliant cloud vault endpoint + token (unnamed provider).
+  LOCKBOX_VAULT_URL: z.string().optional(),
+  LOCKBOX_VAULT_TOKEN: z.string().optional(),
 
   // Security windows.
   LOCKBOX_CVV_TTL_MINUTES: z.coerce.number().int().positive().default(60),

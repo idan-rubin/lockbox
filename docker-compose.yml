@@ -1,0 +1,61 @@
+# Full local stack: Postgres + Redis + vault-api + hosted-fields.
+# Usage: docker compose up --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: lockbox
+      POSTGRES_PASSWORD: lockbox
+      POSTGRES_DB: lockbox
+    ports:
+      - '5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U lockbox']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  vault-api:
+    build:
+      context: .
+      dockerfile: apps/vault-api/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: '8080'
+      DATABASE_URL: postgres://lockbox:lockbox@postgres:5432/lockbox
+      REDIS_URL: redis://redis:6379
+      LOCKBOX_VAULT_PROVIDER: envelope
+      LOCKBOX_KMS_KEY_ID: local
+      # Dev only — supply real key material / a provider-backed vault in production.
+      LOCKBOX_KMS_SECRET: local-dev-secret-change-me
+      LOCKBOX_IFRAME_ORIGIN: http://localhost:5173
+      LOCKBOX_FRAME_ANCESTORS: http://localhost:3000
+    ports:
+      - '8080:8080'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  hosted-fields:
+    build:
+      context: .
+      dockerfile: apps/hosted-fields/Dockerfile
+      args:
+        VITE_VAULT_API_URL: http://localhost:8080
+        VITE_ALLOWED_ORIGINS: http://localhost:3000
+    ports:
+      - '5173:80'
+    depends_on:
+      - vault-api
