@@ -112,7 +112,9 @@ describe('PostgresStore', () => {
     };
     await store.insertRevealToken(token);
     expect((await store.getRevealToken('tok-1'))?.consumedAt).toBeNull();
-    await store.markRevealTokenConsumed('tok-1', new Date());
+    expect(await store.consumeRevealToken('tok-1', 'user-1', new Date())).not.toBeNull();
+    // Single-use: a second consume returns null.
+    expect(await store.consumeRevealToken('tok-1', 'user-1', new Date())).toBeNull();
     expect((await store.getRevealToken('tok-1'))?.consumedAt).not.toBeNull();
   });
 });

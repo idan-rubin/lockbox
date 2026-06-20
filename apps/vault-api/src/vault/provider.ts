@@ -7,6 +7,8 @@ export interface StoreInput {
   value: string;
   /** Additional authenticated data binding the ciphertext to its context (e.g. tenant:card:pan). */
   aad?: string;
+  /** Retention hint for transient secrets (CVV); providers should expire the value at this TTL. */
+  ttlSeconds?: number;
 }
 
 export interface RevealInput {

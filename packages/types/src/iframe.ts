@@ -78,8 +78,7 @@ export type HostToIframeMessage =
   | Envelope<
       'lockbox_init',
       {
-        publicKey: string;
-        userId: string;
+        clientToken: string;
         mode: 'collect' | 'cvv';
         sections: CollectionSection[];
         styles?: Record<string, unknown>;

@@ -14,6 +14,7 @@ export interface CvvStore {
   put(key: string, vaultRef: string, ttlSeconds: number, now: Date): Promise<Date>;
   get(key: string, now: Date): Promise<CvvSession | null>;
   delete(key: string): Promise<void>;
+  ping(): Promise<boolean>;
 }
 
 export class InMemoryCvvStore implements CvvStore {
@@ -38,6 +39,10 @@ export class InMemoryCvvStore implements CvvStore {
   delete(key: string): Promise<void> {
     this.sessions.delete(key);
     return Promise.resolve();
+  }
+
+  ping(): Promise<boolean> {
+    return Promise.resolve(true);
   }
 }
 

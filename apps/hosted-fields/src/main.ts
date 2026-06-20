@@ -90,7 +90,7 @@ function handle(message: HostToIframeMessage, origin: string): void {
     case 'lockbox_init': {
       if (!root) return;
       session = {
-        auth: { publicKey: message.payload.publicKey, userId: message.payload.userId },
+        auth: { clientToken: message.payload.clientToken },
         channelId: message.channelId,
         hostOrigin: origin,
       };

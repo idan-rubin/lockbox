@@ -50,6 +50,7 @@ export default defineConfig({
       timeout: 60_000,
       env: {
         VITE_PK: PK,
+        VITE_SK: SK,
         VITE_FIELDS_URL: FIELDS,
         VITE_API_URL: VAULT,
       },

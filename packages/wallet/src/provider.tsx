@@ -21,12 +21,15 @@ const DEFAULT_FIELDS_URL = 'http://localhost:5173';
 const DEFAULT_API_URL = 'http://localhost:8080';
 
 export interface LockboxProviderProps {
-  publicKey: string;
   userId: string;
+  /** Mints a server-bound session token via your backend (which holds the secret key). */
+  getClientToken: () => Promise<string>;
   /** Origin serving the hosted fields. */
   fieldsUrl?: string;
   /** Vault API base URL. */
   apiUrl?: string;
+  /** Retained for API compatibility; auth is via the session token, not this key. */
+  publicKey?: string;
   onSuccess?: (info: SuccessCallbackInfo) => void;
   onError?: (info: ErrorCallbackInfo) => void;
   debug?: boolean;
@@ -34,9 +37,8 @@ export interface LockboxProviderProps {
 }
 
 interface LockboxContextValue {
-  publicKey: string;
-  userId: string;
   fieldsUrl: string;
+  getClientToken: () => Promise<string>;
   client: LockboxClient;
   payments: UseLockboxResult['payments'];
   refresh: () => void;
@@ -47,13 +49,13 @@ interface LockboxContextValue {
 const LockboxContext = createContext<LockboxContextValue | null>(null);
 
 export function LockboxProvider(props: LockboxProviderProps) {
-  const { publicKey, userId, onSuccess, onError, children } = props;
+  const { getClientToken, onSuccess, onError, children } = props;
   const fieldsUrl = props.fieldsUrl ?? DEFAULT_FIELDS_URL;
   const apiUrl = props.apiUrl ?? DEFAULT_API_URL;
 
   const client = useMemo(
-    () => new LockboxClient({ apiUrl, publicKey, userId }),
-    [apiUrl, publicKey, userId],
+    () => new LockboxClient({ apiUrl, getToken: getClientToken }),
+    [apiUrl, getClientToken],
   );
 
   const [list, setList] = useState<WalletPaymentMethod[]>([]);
@@ -118,8 +120,8 @@ export function LockboxProvider(props: LockboxProviderProps) {
   );
 
   const value = useMemo<LockboxContextValue>(
-    () => ({ publicKey, userId, fieldsUrl, client, payments, refresh, onSuccess, onError }),
-    [publicKey, userId, fieldsUrl, client, payments, refresh, onSuccess, onError],
+    () => ({ fieldsUrl, getClientToken, client, payments, refresh, onSuccess, onError }),
+    [fieldsUrl, getClientToken, client, payments, refresh, onSuccess, onError],
   );
 
   return <LockboxContext.Provider value={value}>{children}</LockboxContext.Provider>;

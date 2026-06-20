@@ -1,0 +1,59 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export interface SessionClaims {
+  tenantId: string;
+  userId: string;
+}
+
+/**
+ * Mints/verifies short-lived, HMAC-signed client tokens bound to (tenant, user). The host
+ * app's backend mints one with its secret key; the browser SDK/iframe present it instead of
+ * a browser-exposable public key plus a caller-supplied user id.
+ */
+export class SessionSigner {
+  constructor(private readonly secret: string) {}
+
+  mint(
+    tenantId: string,
+    userId: string,
+    ttlSeconds: number,
+    now: Date,
+  ): { token: string; expiresAt: Date } {
+    const exp = Math.floor(now.getTime() / 1000) + ttlSeconds;
+    const payload = Buffer.from(
+      JSON.stringify({ t: tenantId, u: userId, e: exp }),
+      'utf8',
+    ).toString('base64url');
+    return { token: `${payload}.${this.sign(payload)}`, expiresAt: new Date(exp * 1000) };
+  }
+
+  verify(token: string, now: Date): SessionClaims | null {
+    const dot = token.indexOf('.');
+    if (dot <= 0) return null;
+    const payload = token.slice(0, dot);
+    const sig = token.slice(dot + 1);
+    const expected = this.sign(payload);
+    if (sig.length !== expected.length) return null;
+    if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+
+    let claims: { t?: unknown; u?: unknown; e?: unknown };
+    try {
+      claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as typeof claims;
+    } catch {
+      return null;
+    }
+    if (
+      typeof claims.t !== 'string' ||
+      typeof claims.u !== 'string' ||
+      typeof claims.e !== 'number'
+    ) {
+      return null;
+    }
+    if (claims.e * 1000 <= now.getTime()) return null;
+    return { tenantId: claims.t, userId: claims.u };
+  }
+
+  private sign(payload: string): string {
+    return createHmac('sha256', this.secret).update(payload).digest('base64url');
+  }
+}

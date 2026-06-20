@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import { apiKeys, cards, mandates, revealTokens } from '../db/schema.js';
 import type {
@@ -143,10 +143,32 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
-  async markRevealTokenConsumed(tokenHash: string, consumedAt: Date): Promise<void> {
-    await this.db
+  async consumeRevealToken(
+    tokenHash: string,
+    userId: string,
+    now: Date,
+  ): Promise<RevealTokenRecord | null> {
+    const rows = await this.db
       .update(revealTokens)
-      .set({ consumedAt })
-      .where(eq(revealTokens.tokenHash, tokenHash));
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(revealTokens.tokenHash, tokenHash),
+          eq(revealTokens.userId, userId),
+          isNull(revealTokens.consumedAt),
+          gt(revealTokens.expiresAt, now),
+        ),
+      )
+      .returning();
+    return rows[0] ?? null;
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      await this.db.execute(sql`select 1`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

@@ -100,9 +100,25 @@ export class InMemoryStore implements Store {
     return Promise.resolve(token ? { ...token } : null);
   }
 
-  markRevealTokenConsumed(tokenHash: string, consumedAt: Date): Promise<void> {
+  consumeRevealToken(
+    tokenHash: string,
+    userId: string,
+    now: Date,
+  ): Promise<RevealTokenRecord | null> {
     const token = this.revealTokens.get(tokenHash);
-    if (token) token.consumedAt = consumedAt;
-    return Promise.resolve();
+    if (
+      !token ||
+      token.userId !== userId ||
+      token.consumedAt ||
+      token.expiresAt.getTime() <= now.getTime()
+    ) {
+      return Promise.resolve(null);
+    }
+    token.consumedAt = now;
+    return Promise.resolve({ ...token });
+  }
+
+  ping(): Promise<boolean> {
+    return Promise.resolve(true);
   }
 }

@@ -18,8 +18,7 @@ export function CvvCollector(props: CvvCollectorProps) {
     if (!container) return;
     const controller = new IframeController({
       fieldsUrl: ctx.fieldsUrl,
-      publicKey: ctx.publicKey,
-      userId: ctx.userId,
+      getToken: ctx.getClientToken,
       mode: 'cvv',
     });
     controller.onStatus((status) => {
@@ -31,7 +30,7 @@ export function CvvCollector(props: CvvCollectorProps) {
       controller.destroy();
       controllerRef.current = null;
     };
-  }, [ctx.fieldsUrl, ctx.publicKey, ctx.userId]);
+  }, [ctx.fieldsUrl, ctx.getClientToken]);
 
   const handleSubmit = () => {
     const controller = controllerRef.current;

@@ -17,8 +17,8 @@ export interface FieldStatus {
 export interface IframeControllerOptions {
   /** Origin serving the hosted fields (e.g. https://fields.example). */
   fieldsUrl: string;
-  publicKey: string;
-  userId: string;
+  /** Returns a current server-minted session token, handed to the iframe at init. */
+  getToken: () => Promise<string>;
   mode: 'collect' | 'cvv';
   sections?: CollectionSection[];
   placeholders?: Record<string, string>;
@@ -112,28 +112,31 @@ export class IframeController {
     this.iframe?.contentWindow?.postMessage(message, this.fieldsOrigin);
   }
 
+  private async sendInit(): Promise<void> {
+    const clientToken = await this.options.getToken();
+    this.send({
+      source: SOURCE,
+      type: 'lockbox_init',
+      channelId: this.channelId,
+      payload: {
+        clientToken,
+        mode: this.options.mode,
+        sections: this.options.sections ?? [],
+        placeholders: this.options.placeholders,
+      },
+    });
+  }
+
   private handleMessage(event: MessageEvent): void {
     if (event.origin !== this.fieldsOrigin) return;
     if (!this.iframe || event.source !== this.iframe.contentWindow) return;
     const message: unknown = event.data;
     if (!isIframeMessage(message)) return;
-    // The ready signal carries no channelId; everything else must match our channel.
     if (message.type !== 'lockbox_iframe_ready' && message.channelId !== this.channelId) return;
 
     switch (message.type) {
       case 'lockbox_iframe_ready':
-        this.send({
-          source: SOURCE,
-          type: 'lockbox_init',
-          channelId: this.channelId,
-          payload: {
-            publicKey: this.options.publicKey,
-            userId: this.options.userId,
-            mode: this.options.mode,
-            sections: this.options.sections ?? [],
-            placeholders: this.options.placeholders,
-          },
-        });
+        void this.sendInit();
         break;
       case 'lockbox_iframe_status':
         this.statusListener?.(message.payload);

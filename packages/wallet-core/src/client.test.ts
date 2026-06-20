@@ -3,8 +3,7 @@ import { LockboxClient } from './client.js';
 
 const client = new LockboxClient({
   apiUrl: 'https://vault.test',
-  publicKey: 'pk_test',
-  userId: 'user-1',
+  getToken: () => Promise.resolve('sess-token'),
 });
 
 let lastUrl = '';
@@ -30,7 +29,7 @@ afterEach(() => {
 });
 
 describe('LockboxClient', () => {
-  it('lists payment methods with public-key headers', async () => {
+  it('lists payment methods with the session header', async () => {
     mockFetch([
       {
         id: 'pm_1',
@@ -45,7 +44,7 @@ describe('LockboxClient', () => {
     expect(list).toHaveLength(1);
     expect(list[0]?.lastFourDigits).toBe('4242');
     expect(lastUrl).toBe('https://vault.test/api/v2/wallet/payment-methods');
-    expect(lastInit?.headers).toMatchObject({ 'x-public-key': 'pk_test', 'x-user-id': 'user-1' });
+    expect(lastInit?.headers).toMatchObject({ 'x-lockbox-session': 'sess-token' });
   });
 
   it('deletes a card with a url-encoded id', async () => {

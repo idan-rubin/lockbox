@@ -3,8 +3,8 @@ import type { WalletPaymentMethod } from '@lockbox/types';
 export interface LockboxClientOptions {
   /** Base URL of the vault API. */
   apiUrl: string;
-  publicKey: string;
-  userId: string;
+  /** Returns a current server-minted session token (host backend mints it with its secret key). */
+  getToken: () => Promise<string>;
 }
 
 async function readJson<T>(res: Response): Promise<T> {
@@ -22,20 +22,20 @@ async function failure(res: Response, fallback: string): Promise<Error> {
 }
 
 /**
- * REST client for the non-sensitive wallet operations used by `useLockbox`:
- * listing saved cards and managing default/removal. Card data never flows through here —
- * that goes directly from the hosted-fields iframe to the vault.
+ * REST client for the non-sensitive wallet operations used by `useLockbox`: listing saved
+ * cards and managing default/removal. Authorized by the user-bound session token, not a
+ * browser-exposable key plus a caller-supplied user id.
  */
 export class LockboxClient {
   constructor(private readonly options: LockboxClientOptions) {}
 
-  private headers(): HeadersInit {
-    return { 'x-public-key': this.options.publicKey, 'x-user-id': this.options.userId };
+  private async headers(): Promise<Record<string, string>> {
+    return { 'x-lockbox-session': await this.options.getToken() };
   }
 
   async listPaymentMethods(): Promise<WalletPaymentMethod[]> {
     const res = await fetch(`${this.options.apiUrl}/api/v2/wallet/payment-methods`, {
-      headers: this.headers(),
+      headers: await this.headers(),
     });
     if (!res.ok) throw await failure(res, 'Failed to load saved cards');
     return readJson<WalletPaymentMethod[]>(res);
@@ -46,7 +46,7 @@ export class LockboxClient {
       `${this.options.apiUrl}/api/iframe/cards/${encodeURIComponent(cardId)}`,
       {
         method: 'DELETE',
-        headers: this.headers(),
+        headers: await this.headers(),
       },
     );
     if (!res.ok) throw await failure(res, 'Failed to remove card');
@@ -55,7 +55,7 @@ export class LockboxClient {
   async setDefault(cardId: string): Promise<void> {
     const res = await fetch(
       `${this.options.apiUrl}/api/iframe/cards/${encodeURIComponent(cardId)}/default`,
-      { method: 'POST', headers: this.headers() },
+      { method: 'POST', headers: await this.headers() },
     );
     if (!res.ok) throw await failure(res, 'Failed to set default card');
   }

@@ -36,6 +36,7 @@ export class ProviderBackedVault implements VaultProvider {
         classification: input.classification,
         value: input.value,
         aad: input.aad,
+        ttl_seconds: input.ttlSeconds,
       }),
     });
     if (!res.ok) throw new Error(`Vault store failed (${res.status})`);

@@ -39,4 +39,12 @@ export class RedisCvvStore implements CvvStore {
   async delete(key: string): Promise<void> {
     await this.redis.del(this.redisKey(key));
   }
+
+  async ping(): Promise<boolean> {
+    try {
+      return (await this.redis.ping()) === 'PONG';
+    } catch {
+      return false;
+    }
+  }
 }

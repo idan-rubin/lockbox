@@ -7,20 +7,20 @@ import {
 } from '@lockbox/types';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { authenticate } from '../auth/context.js';
+import { authenticateBrowser } from '../auth/context.js';
 import type { RouteDeps } from './deps.js';
 
 const idParams = z.object({ id: z.string() });
 const okResponse = z.object({ status: z.literal('ok') });
 
-/** Hosted-fields endpoints — public-key scoped; called only from the isolated iframe origin. */
+/** Hosted-fields endpoints — authorized by a server-minted session token (or secret key). */
 export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
   return (app) => {
     app.post(
       '/api/iframe/tokenize',
       { schema: { body: tokenizeRequestSchema, response: { 200: tokenizeResponseSchema } } },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'public');
+        const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
         return deps.service.tokenizeCard(auth.tenantId, auth.userId, req.body);
       },
     );
@@ -29,7 +29,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/iframe/cvv',
       { schema: { body: submitCvvRequestSchema, response: { 200: submitCvvResponseSchema } } },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'public');
+        const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
         return deps.service.submitCvv(auth.tenantId, auth.userId, req.body.cardId, req.body.cvv);
       },
     );
@@ -38,7 +38,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/iframe/cards',
       { schema: { response: { 200: paymentMethodsResponseSchema } } },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'public');
+        const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
         return deps.service.listPaymentMethods(auth.tenantId, auth.userId);
       },
     );
@@ -47,7 +47,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/iframe/cards/:id',
       { schema: { params: idParams, response: { 200: okResponse } } },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'public');
+        const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
         await deps.service.deleteCard(auth.tenantId, auth.userId, req.params.id);
         return { status: 'ok' as const };
       },
@@ -57,7 +57,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/iframe/cards/:id/default',
       { schema: { params: idParams, response: { 200: okResponse } } },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'public');
+        const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
         await deps.service.setDefaultCard(auth.tenantId, auth.userId, req.params.id);
         return { status: 'ok' as const };
       },

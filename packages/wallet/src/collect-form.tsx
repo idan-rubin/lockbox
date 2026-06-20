@@ -22,8 +22,7 @@ export function CollectForm(props: CollectFormProps) {
     if (!container) return;
     const controller = new IframeController({
       fieldsUrl: ctx.fieldsUrl,
-      publicKey: ctx.publicKey,
-      userId: ctx.userId,
+      getToken: ctx.getClientToken,
       mode: 'collect',
       sections: resolveSections(props.visibleSections),
       placeholders: email !== undefined && email !== '' ? { email } : undefined,
@@ -37,7 +36,7 @@ export function CollectForm(props: CollectFormProps) {
       controller.destroy();
       controllerRef.current = null;
     };
-  }, [ctx.fieldsUrl, ctx.publicKey, ctx.userId, email, sectionsKey]);
+  }, [ctx.fieldsUrl, ctx.getClientToken, email, sectionsKey]);
 
   const handleSubmit = () => {
     const controller = controllerRef.current;

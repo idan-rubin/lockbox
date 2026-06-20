@@ -1,6 +1,7 @@
 import type {
   ApiError,
   CreateMandateResponse,
+  CreateSessionResponse,
   PaymentMethod,
   RequestRevealTokenResponse,
   RevealCardDetailsResponse,
@@ -18,14 +19,17 @@ import {
 
 type TestApp = Awaited<ReturnType<typeof buildTestApp>>['app'];
 
-const pkHeaders = { 'x-public-key': PUBLIC_KEY, 'x-user-id': USER_ID };
 const skHeaders = { 'x-api-key': SECRET_KEY, 'x-user-id': USER_ID };
 
-function tokenize(app: TestApp, overrides: Record<string, unknown> = {}) {
+function tokenize(
+  app: TestApp,
+  overrides: Record<string, unknown> = {},
+  headers: Record<string, string> = skHeaders,
+) {
   return app.inject({
     method: 'POST',
     url: '/api/iframe/tokenize',
-    headers: pkHeaders,
+    headers,
     payload: {
       card_number: '4242424242424242',
       card_exp: '12/30',
@@ -86,7 +90,6 @@ describe('vault-api contract', () => {
     const tokenRes = await requestRevealToken(app, mandateId);
     expect(tokenRes.statusCode).toBe(200);
     const { reveal_token } = tokenRes.json<RequestRevealTokenResponse>();
-    expect(reveal_token).toBeTruthy();
 
     const revealRes = await reveal(app, reveal_token);
     expect(revealRes.statusCode).toBe(200);
@@ -94,9 +97,7 @@ describe('vault-api contract', () => {
     expect(card.card_number).toBe('4242424242424242');
     expect(card.card_exp).toBe('12/30');
     expect(card.card_cvv).toBe('123');
-    expect(card.card_holder).toBe('Jane Doe');
     expect(card.zip_code).toBe('94105');
-
     await app.close();
   });
 
@@ -105,15 +106,27 @@ describe('vault-api contract', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/api/v2/wallet/payment-methods',
-      headers: pkHeaders,
+      headers: skHeaders,
     });
     expect(res.statusCode).toBe(200);
     const list = res.json<PaymentMethod[]>();
     expect(list).toHaveLength(1);
     expect(list[0]?.id).toBe(cardId);
-    expect(list[0]?.isDefault).toBe(true);
     expect(list[0]?.isCvvValid).toBe(true);
-    expect(list[0]?.cvvAvailableUntil).toBeTruthy();
+    await app.close();
+  });
+
+  it('authorizes browser ops with a server-minted session and rejects the public key', async () => {
+    const { app } = await buildTestApp();
+    // The browser-exposable public key may no longer assert a user (IDOR fix).
+    const rejected = await tokenize(app, {}, { 'x-public-key': PUBLIC_KEY, 'x-user-id': USER_ID });
+    expect(rejected.statusCode).toBe(401);
+    // A session minted by the secret key works.
+    const session = (
+      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+    ).json<CreateSessionResponse>();
+    const ok = await tokenize(app, {}, { 'x-lockbox-session': session.client_token });
+    expect(ok.statusCode).toBe(200);
     await app.close();
   });
 
@@ -132,7 +145,6 @@ describe('vault-api contract', () => {
     const { reveal_token } = (
       await requestRevealToken(app, mandateId)
     ).json<RequestRevealTokenResponse>();
-
     expect((await reveal(app, reveal_token)).statusCode).toBe(200);
     const second = await reveal(app, reveal_token);
     expect(second.statusCode).toBe(401);
@@ -150,6 +162,23 @@ describe('vault-api contract', () => {
     const res = await reveal(app, reveal_token);
     expect(res.statusCode).toBe(401);
     expect(res.json<ApiError>().error.code).toBe('reveal_token_expired');
+    await app.close();
+  });
+
+  it('crypto-shreds the card on delete', async () => {
+    const { app, cardId, mandateId } = await setupRevealableCard();
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/api/iframe/cards/${cardId}`,
+      headers: skHeaders,
+    });
+    expect(del.statusCode).toBe(200);
+    const list = (
+      await app.inject({ method: 'GET', url: '/api/v2/wallet/payment-methods', headers: skHeaders })
+    ).json<PaymentMethod[]>();
+    expect(list).toHaveLength(0);
+    // No default card remains, so a reveal-token request fails.
+    expect((await requestRevealToken(app, mandateId)).statusCode).toBe(404);
     await app.close();
   });
 

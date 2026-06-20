@@ -41,10 +41,27 @@ const configSchema = z.object({
   LOCKBOX_SEED_TENANT_ID: z.string().optional(),
   LOCKBOX_SEED_PUBLIC_KEY: z.string().optional(),
   LOCKBOX_SEED_SECRET_KEY: z.string().optional(),
+
+  // Browser sessions: HMAC secret to mint/verify user-bound client tokens (required in prod).
+  LOCKBOX_SESSION_SECRET: z.string().optional(),
+  LOCKBOX_SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(900),
 });
 
 export type Config = z.infer<typeof configSchema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  return configSchema.parse(env);
+  const config = configSchema.parse(env);
+  if (config.NODE_ENV === 'production') {
+    const problems: string[] = [];
+    if (!config.DATABASE_URL) problems.push('DATABASE_URL is required');
+    if (!config.REDIS_URL) problems.push('REDIS_URL is required');
+    if (!config.LOCKBOX_SESSION_SECRET) problems.push('LOCKBOX_SESSION_SECRET is required');
+    if (config.LOCKBOX_VAULT_PROVIDER === 'envelope' && config.LOCKBOX_KMS === 'local') {
+      problems.push('LOCKBOX_KMS must not be "local" (use a real KMS such as transit)');
+    }
+    if (problems.length > 0) {
+      throw new Error(`Invalid production configuration: ${problems.join('; ')}`);
+    }
+  }
+  return config;
 }

@@ -16,6 +16,8 @@ export const LockboxHeaders = {
   PublicKey: 'x-public-key',
   /** End-user identifier within a tenant. */
   UserId: 'x-user-id',
+  /** Server-minted, user-bound session token presented by the browser SDK/iframe. */
+  Session: 'x-lockbox-session',
 } as const;
 
 export const mandateMode = z.enum(['live', 'test', 'sandbox']);
@@ -83,3 +85,10 @@ export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
 
 export const paymentMethodsResponseSchema = z.array(paymentMethodSchema);
 export type PaymentMethodsResponse = z.infer<typeof paymentMethodsResponseSchema>;
+
+// --- POST /api/v2/session ---
+export const createSessionResponseSchema = z.object({
+  client_token: z.string(),
+  expires_at: z.string(),
+});
+export type CreateSessionResponse = z.infer<typeof createSessionResponseSchema>;

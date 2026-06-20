@@ -2,16 +2,11 @@ import type { SubmitCvvResponse, TokenizeRequest, TokenizeResponse } from '@lock
 import { VAULT_API_URL } from './config.js';
 
 export interface Auth {
-  publicKey: string;
-  userId: string;
+  clientToken: string;
 }
 
 function headers(auth: Auth): HeadersInit {
-  return {
-    'content-type': 'application/json',
-    'x-public-key': auth.publicKey,
-    'x-user-id': auth.userId,
-  };
+  return { 'content-type': 'application/json', 'x-lockbox-session': auth.clientToken };
 }
 
 async function readJson<T>(res: Response): Promise<T> {

@@ -77,5 +77,12 @@ export interface Store {
 
   insertRevealToken(token: RevealTokenRecord): Promise<void>;
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null>;
-  markRevealTokenConsumed(tokenHash: string, consumedAt: Date): Promise<void>;
+  /** Atomically consume a single-use token bound to userId. Returns the row on success, else null. */
+  consumeRevealToken(
+    tokenHash: string,
+    userId: string,
+    now: Date,
+  ): Promise<RevealTokenRecord | null>;
+
+  ping(): Promise<boolean>;
 }

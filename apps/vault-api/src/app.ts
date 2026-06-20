@@ -10,6 +10,7 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
+import { SessionSigner } from './auth/session.js';
 import { type Clock, systemClock } from './clock.js';
 import type { Config } from './config.js';
 import { type CvvStore, InMemoryCvvStore } from './cvv/store.js';
@@ -25,7 +26,6 @@ import { createVaultProvider } from './vault/factory.js';
 
 export interface BuildAppOptions {
   config: Config;
-  /** Override stores/clock for tests; defaults to in-memory + system clock. */
   store?: Store;
   cvv?: CvvStore;
   clock?: Clock;
@@ -37,6 +37,9 @@ export async function buildApp(options: BuildAppOptions) {
   const cvv = options.cvv ?? new InMemoryCvvStore();
   const clock = options.clock ?? systemClock;
   const vault = createVaultProvider(config);
+  const sessions = new SessionSigner(
+    config.LOCKBOX_SESSION_SECRET ?? `dev-${config.LOCKBOX_KMS_KEY_ID}`,
+  );
   const service = new VaultService({
     store,
     vault,
@@ -50,8 +53,17 @@ export async function buildApp(options: BuildAppOptions) {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
+  // CORS must allow the host app origins (the SDK calls management endpoints from there) and
+  // the isolated fields origin (the iframe posts card data).
+  const allowedOrigins = [
+    config.LOCKBOX_IFRAME_ORIGIN,
+    ...config.LOCKBOX_FRAME_ANCESTORS.split(',')
+      .map((o) => o.trim())
+      .filter((o) => o.length > 0),
+  ];
+
   await app.register(helmet);
-  await app.register(cors, { origin: [config.LOCKBOX_IFRAME_ORIGIN] });
+  await app.register(cors, { origin: allowedOrigins });
   await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
 
   app.setErrorHandler((err, req, reply) => {
@@ -69,10 +81,18 @@ export async function buildApp(options: BuildAppOptions) {
     return reply.code(500).send(apiError(LockboxErrorCode.Internal, 'Internal server error'));
   });
 
-  await app.register(healthRoutes(vault));
-  await app.register(publicV2Routes({ service, store }));
-  await app.register(iframeRoutes({ service, store }));
+  const routeDeps = {
+    service,
+    store,
+    sessions,
+    clock,
+    sessionTtlSeconds: config.LOCKBOX_SESSION_TTL_SECONDS,
+  };
+
+  await app.register(healthRoutes(vault, store, cvv));
+  await app.register(publicV2Routes(routeDeps));
+  await app.register(iframeRoutes(routeDeps));
 
   await app.ready();
-  return { app, store, service, vault };
+  return { app, store, service, vault, sessions };
 }

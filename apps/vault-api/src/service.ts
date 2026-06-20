@@ -101,19 +101,15 @@ export class VaultService {
 
   async revealCardDetails(userId: string, token: string): Promise<RevealCardDetailsResponse> {
     const tokenHash = hashRevealToken(token);
-    const record = await this.deps.store.getRevealToken(tokenHash);
-    if (!record || record.userId !== userId) {
-      throw Errors.revealTokenInvalid();
-    }
     const now = this.deps.clock();
-    if (record.consumedAt) {
-      throw Errors.revealTokenConsumed();
-    }
-    if (record.expiresAt.getTime() <= now.getTime()) {
+    // Atomically consume the single-use token so concurrent reveals cannot both succeed.
+    const record = await this.deps.store.consumeRevealToken(tokenHash, userId, now);
+    if (!record) {
+      const existing = await this.deps.store.getRevealToken(tokenHash);
+      if (!existing || existing.userId !== userId) throw Errors.revealTokenInvalid();
+      if (existing.consumedAt) throw Errors.revealTokenConsumed();
       throw Errors.revealTokenExpired();
     }
-    // Consume first (single-use) so a concurrent reveal cannot double-spend the token.
-    await this.deps.store.markRevealTokenConsumed(tokenHash, now);
 
     const card = await this.deps.store.getCardByIdForTenant(record.tenantId, record.cardId);
     if (!card) {
@@ -245,11 +241,18 @@ export class VaultService {
   }
 
   async deleteCard(tenantId: string, userId: string, cardId: string): Promise<void> {
-    const ok = await this.deps.store.deactivateCard(tenantId, userId, cardId);
-    if (!ok) {
+    const card = await this.deps.store.getCard(tenantId, userId, cardId);
+    if (!card) {
       throw Errors.cardNotFound();
     }
-    await this.deps.cvv.delete(cvvKey(tenantId, cardId));
+    await this.deps.store.deactivateCard(tenantId, userId, cardId);
+    const key = cvvKey(tenantId, card.id);
+    const session = await this.deps.cvv.get(key, this.deps.clock());
+    if (session) {
+      await this.deps.vault.delete({ tenantId, vaultRef: session.vaultRef });
+    }
+    await this.deps.cvv.delete(key);
+    await this.deps.vault.delete({ tenantId, vaultRef: card.vaultRef });
   }
 
   async setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void> {
@@ -266,13 +269,20 @@ export class VaultService {
     cvvValue: string,
     now: Date,
   ): Promise<Date> {
+    const key = cvvKey(tenantId, cardId);
+    const ttlSeconds = this.deps.cvvTtlMinutes * 60;
+    const previous = await this.deps.cvv.get(key, now);
+    if (previous) {
+      await this.deps.vault.delete({ tenantId, vaultRef: previous.vaultRef });
+    }
     const { vaultRef } = await this.deps.vault.store({
       tenantId,
       classification: 'cvv',
       value: cvvValue,
       aad: cvvAad(tenantId, cardId),
+      ttlSeconds,
     });
-    return this.deps.cvv.put(cvvKey(tenantId, cardId), vaultRef, this.deps.cvvTtlMinutes * 60, now);
+    return this.deps.cvv.put(key, vaultRef, ttlSeconds, now);
   }
 }
 
