@@ -31,10 +31,12 @@ export class SessionSigner {
     const dot = token.indexOf('.');
     if (dot <= 0) return null;
     const payload = token.slice(0, dot);
-    const sig = token.slice(dot + 1);
-    const expected = this.sign(payload);
+    const sig = Buffer.from(token.slice(dot + 1));
+    const expected = Buffer.from(this.sign(payload));
+    // Compare byte lengths (not string lengths) so a multibyte signature cannot reach
+    // timingSafeEqual with a mismatched buffer size and throw.
     if (sig.length !== expected.length) return null;
-    if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    if (!timingSafeEqual(sig, expected)) return null;
 
     let claims: { t?: unknown; u?: unknown; e?: unknown };
     try {
