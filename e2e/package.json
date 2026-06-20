@@ -1,0 +1,24 @@
+{
+  "name": "@lockbox/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "End-to-end harness: a host app using @lockbox/wallet driven through the real hosted-fields iframe.",
+  "type": "module",
+  "scripts": {
+    "host": "vite",
+    "e2e": "playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@lockbox/wallet": "workspace:*",
+    "@playwright/test": "^1.49.1",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "catalog:",
+    "vite": "^6.0.7"
+  }
+}
