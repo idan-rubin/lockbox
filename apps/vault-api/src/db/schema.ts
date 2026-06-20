@@ -24,9 +24,7 @@ export const apiKeys = pgTable(
   'api_keys',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    tenantId: uuid('tenant_id')
-      .notNull()
-      .references(() => tenants.id),
+    tenantId: uuid('tenant_id').notNull(),
     kind: text('kind').notNull(),
     keyHash: text('key_hash').notNull(),
     mode: text('mode').notNull().default('live'),

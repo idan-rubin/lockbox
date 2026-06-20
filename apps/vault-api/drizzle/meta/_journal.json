@@ -8,6 +8,13 @@
       "when": 1781907707668,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1781914454156,
+      "tag": "0001_drop_apikey_fk",
+      "breakpoints": true
     }
   ]
 }

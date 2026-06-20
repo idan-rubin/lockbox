@@ -24,6 +24,15 @@ const configSchema = z.object({
   // Hosted-fields isolation: origin(s) allowed to call /api/iframe/* and embed the fields.
   LOCKBOX_IFRAME_ORIGIN: z.string().default('http://localhost:5173'),
   LOCKBOX_FRAME_ANCESTORS: z.string().default('http://localhost:3000'),
+
+  // Where compiled SQL migrations live (applied on startup when DATABASE_URL is set).
+  LOCKBOX_MIGRATIONS_DIR: z.string().default('drizzle'),
+
+  // Optional dev/e2e bootstrap: seed a tenant + key pair so the service is usable without an
+  // admin API. Provide all three to enable. The tenant id must be a UUID.
+  LOCKBOX_SEED_TENANT_ID: z.string().optional(),
+  LOCKBOX_SEED_PUBLIC_KEY: z.string().optional(),
+  LOCKBOX_SEED_SECRET_KEY: z.string().optional(),
 });
 
 export type Config = z.infer<typeof configSchema>;
