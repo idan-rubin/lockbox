@@ -9,4 +9,4 @@ catalog:
   tsup: ^8.3.5
   vitest: ^2.1.8
   zod: ^4.4.3
-  '@types/node': ^22.10.5
+  '@types/node': ^26.0.0
