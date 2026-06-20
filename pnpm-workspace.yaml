@@ -8,5 +8,5 @@ catalog:
   typescript: ^5.7.2
   tsup: ^8.3.5
   vitest: ^2.1.8
-  zod: ^3.24.1
+  zod: ^4.4.3
   '@types/node': ^22.10.5
