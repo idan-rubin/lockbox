@@ -1,15 +1,29 @@
 import type { Config } from '../config.js';
-import { LocalKms } from '../crypto/kms.js';
+import { type Kms, LocalKms } from '../crypto/kms.js';
+import { TransitKms } from '../crypto/transit-kms.js';
 import { EnvelopeVaultProvider } from './envelope.js';
 import type { VaultProvider } from './provider.js';
 import { ProviderBackedVault } from './provider-backed.js';
 
+function createKms(config: Config): Kms {
+  if (config.LOCKBOX_KMS === 'transit') {
+    if (!config.LOCKBOX_TRANSIT_ADDR || !config.LOCKBOX_TRANSIT_TOKEN) {
+      throw new Error('transit KMS requires LOCKBOX_TRANSIT_ADDR and LOCKBOX_TRANSIT_TOKEN');
+    }
+    return new TransitKms({
+      addr: config.LOCKBOX_TRANSIT_ADDR,
+      token: config.LOCKBOX_TRANSIT_TOKEN,
+      keyName: config.LOCKBOX_TRANSIT_KEY_NAME,
+    });
+  }
+  const secret = config.LOCKBOX_KMS_SECRET ?? config.LOCKBOX_KMS_KEY_ID;
+  return new LocalKms(config.LOCKBOX_KMS_KEY_ID, secret);
+}
+
 export function createVaultProvider(config: Config): VaultProvider {
   switch (config.LOCKBOX_VAULT_PROVIDER) {
-    case 'envelope': {
-      const secret = config.LOCKBOX_KMS_SECRET ?? config.LOCKBOX_KMS_KEY_ID;
-      return new EnvelopeVaultProvider(new LocalKms(config.LOCKBOX_KMS_KEY_ID, secret));
-    }
+    case 'envelope':
+      return new EnvelopeVaultProvider(createKms(config));
     case 'provider-backed': {
       if (!config.LOCKBOX_VAULT_URL || !config.LOCKBOX_VAULT_TOKEN) {
         throw new Error('provider-backed vault requires LOCKBOX_VAULT_URL and LOCKBOX_VAULT_TOKEN');

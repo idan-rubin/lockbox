@@ -19,6 +19,11 @@ const configSchema = z.object({
   // For the provider-backed vault: the compliant cloud vault endpoint + token (unnamed provider).
   LOCKBOX_VAULT_URL: z.string().optional(),
   LOCKBOX_VAULT_TOKEN: z.string().optional(),
+  // KMS for the envelope provider: 'local' (dev only) or 'transit' (HashiCorp Vault transit).
+  LOCKBOX_KMS: z.enum(['local', 'transit']).default('local'),
+  LOCKBOX_TRANSIT_ADDR: z.string().optional(),
+  LOCKBOX_TRANSIT_TOKEN: z.string().optional(),
+  LOCKBOX_TRANSIT_KEY_NAME: z.string().default('lockbox'),
 
   // Security windows.
   LOCKBOX_CVV_TTL_MINUTES: z.coerce.number().int().positive().default(60),
