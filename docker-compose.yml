@@ -30,14 +30,19 @@ services:
       context: .
       dockerfile: apps/vault-api/Dockerfile
     environment:
-      NODE_ENV: production
+      # Dev stack: envelope + local KMS is dev-only crypto, so this runs as development.
+      # Production must use NODE_ENV=production with a provider-backed vault or transit KMS.
+      NODE_ENV: development
       PORT: '8080'
       DATABASE_URL: postgres://lockbox:lockbox@postgres:5432/lockbox
       REDIS_URL: redis://redis:6379
       LOCKBOX_VAULT_PROVIDER: envelope
+      LOCKBOX_KMS: local
       LOCKBOX_KMS_KEY_ID: local
       # Dev only — supply real key material / a provider-backed vault in production.
       LOCKBOX_KMS_SECRET: local-dev-secret-change-me
+      # Signs user-bound browser session tokens (x-lockbox-session); required in production.
+      LOCKBOX_SESSION_SECRET: local-dev-session-secret-change-me
       LOCKBOX_IFRAME_ORIGIN: http://localhost:5173
       LOCKBOX_FRAME_ANCESTORS: http://localhost:3000
     ports:
