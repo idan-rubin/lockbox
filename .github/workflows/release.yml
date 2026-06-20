@@ -23,7 +23,7 @@ jobs:
           scope: '@idan-rubin'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @idan-rubin/lockbox-wallet build
+      - run: pnpm turbo run build --filter=@idan-rubin/lockbox-wallet
       - run: pnpm --filter @idan-rubin/lockbox-wallet publish --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
