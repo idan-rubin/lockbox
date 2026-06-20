@@ -1,7 +1,6 @@
 {
   "name": "@lockbox/wallet",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "MIT",
   "description": "Lockbox React SDK — drop-in card capture, CVV collection, and saved-card management via the hosted-fields iframe.",
   "type": "module",
@@ -18,6 +17,15 @@
   "files": [
     "dist"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/idan-rubin/lockbox.git",
+    "directory": "packages/wallet"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "restricted"
+  },
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
@@ -26,14 +34,12 @@
     "test": "vitest run",
     "clean": "rm -rf dist .turbo"
   },
-  "dependencies": {
-    "@lockbox/types": "workspace:*",
-    "@lockbox/wallet-core": "workspace:*"
-  },
   "peerDependencies": {
     "react": ">=18"
   },
   "devDependencies": {
+    "@lockbox/types": "workspace:*",
+    "@lockbox/wallet-core": "workspace:*",
     "@types/react": "^19.0.2",
     "react": "^19.0.0",
     "tsup": "catalog:",

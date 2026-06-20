@@ -1,0 +1,31 @@
+name: Release SDK
+
+# Publishes @lockbox/wallet to GitHub Packages on a wallet-vX.Y.Z tag.
+# Note: GitHub Packages scopes packages to the repo owner. The `@lockbox` scope requires a
+# `lockbox` GitHub org (or change the scope to the owning account).
+on:
+  push:
+    tags:
+      - 'wallet-v*'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          registry-url: https://npm.pkg.github.com
+          scope: '@lockbox'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lockbox/wallet build
+      - run: pnpm --filter @lockbox/wallet publish --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

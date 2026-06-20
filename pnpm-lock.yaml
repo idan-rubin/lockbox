@@ -192,14 +192,13 @@ importers:
         version: 2.1.9(@types/node@22.19.21)
 
   packages/wallet:
-    dependencies:
+    devDependencies:
       '@lockbox/types':
         specifier: workspace:*
         version: link:../types
       '@lockbox/wallet-core':
         specifier: workspace:*
         version: link:../wallet-core
-    devDependencies:
       '@types/react':
         specifier: ^19.0.2
         version: 19.2.17

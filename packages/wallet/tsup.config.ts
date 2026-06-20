@@ -8,4 +8,7 @@ export default defineConfig({
   clean: true,
   treeshake: true,
   external: ['react', 'react-dom', 'react/jsx-runtime'],
+  // Bundle the internal packages so the published SDK is self-contained (react is the only
+  // runtime peer); their types are inlined into the emitted declarations.
+  noExternal: ['@lockbox/types', '@lockbox/wallet-core'],
 });
