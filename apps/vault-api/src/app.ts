@@ -45,15 +45,16 @@ function rateLimitKey(req: FastifyRequest): string {
   if (apiKey) return `k:${hashSecret(apiKey)}`;
   const session = header(req, LockboxHeaders.Session);
   if (session) return `s:${hashSecret(session)}`;
-  const auth = header(req, 'authorization');
-  if (auth) return `u:${header(req, LockboxHeaders.UserId) ?? ''}:${req.ip}`;
+  // Bearer (reveal) and anonymous traffic: key by client IP. Never key on x-user-id here — it is
+  // attacker-controlled on the reveal route, so rotating it would mint unlimited buckets.
   return req.ip;
 }
 
-function parseTrustProxy(value: string | undefined): boolean | string[] {
+function parseTrustProxy(value: string | undefined): boolean | number | string[] {
   if (!value) return false;
   if (value === 'true') return true;
   if (value === 'false') return false;
+  if (/^\d+$/.test(value)) return Number(value);
   return value
     .split(',')
     .map((s) => s.trim())

@@ -1,4 +1,4 @@
-import { InMemoryAuditStore } from './audit/store.js';
+import { type AuditStore, InMemoryAuditStore } from './audit/store.js';
 import { hashSecret } from './auth/keys.js';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
@@ -29,7 +29,10 @@ export function makeClock(startMs = Date.UTC(2030, 0, 1, 12, 0, 0)): TestClock {
   };
 }
 
-export async function buildTestApp(clock: TestClock = makeClock()) {
+export async function buildTestApp(
+  clock: TestClock = makeClock(),
+  audit: AuditStore = new InMemoryAuditStore(),
+) {
   const config = loadConfig({
     NODE_ENV: 'test',
     LOCKBOX_VAULT_PROVIDER: 'envelope',
@@ -41,7 +44,6 @@ export async function buildTestApp(clock: TestClock = makeClock()) {
 
   const store = new InMemoryStore();
   const cvv = new InMemoryCvvStore();
-  const audit = new InMemoryAuditStore();
   const built = await buildApp({ config, store, cvv, audit, clock: clock.now });
 
   await store.insertApiKey({

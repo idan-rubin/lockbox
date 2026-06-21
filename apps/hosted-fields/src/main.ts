@@ -125,19 +125,24 @@ function handle(message: HostToIframeMessage, origin: string): void {
 }
 
 window.addEventListener('message', (event: MessageEvent) => {
+  if (event.source !== window.parent) return;
   if (!ALLOWED_ORIGINS.includes(event.origin)) return;
   if (!isHostMessage(event.data)) return;
   handle(event.data, event.origin);
 });
 
 for (const origin of ALLOWED_ORIGINS) {
-  window.parent.postMessage(
-    {
-      source: SOURCE,
-      type: 'lockbox_iframe_ready',
-      channelId: '',
-      payload: { elementId: ELEMENT_ID },
-    },
-    origin,
-  );
+  try {
+    window.parent.postMessage(
+      {
+        source: SOURCE,
+        type: 'lockbox_iframe_ready',
+        channelId: '',
+        payload: { elementId: ELEMENT_ID },
+      },
+      origin,
+    );
+  } catch {
+    // A malformed allowlist entry must not abort readiness for the valid embedders.
+  }
 }

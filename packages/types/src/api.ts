@@ -30,11 +30,12 @@ export type MandateMode = z.infer<typeof mandateMode>;
 
 // --- POST /api/v2/mandate/create ---
 export const createMandateRequestSchema = z.object({
-  product: z.string().min(1).max(512),
+  // Length caps bound abuse; semantic shape is kept loose for byte-compat with legacy clients.
+  product: z.string().max(512),
   price: z.number().finite().nonnegative().max(1e12),
-  currency: z.string().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter code'),
-  merchant: z.string().min(1).max(256),
-  merchant_link: z.string().url().max(2048),
+  currency: z.string().max(8),
+  merchant: z.string().max(256),
+  merchant_link: z.string().max(2048),
   product_description: z.string().max(2048),
   /** Optional: bind this mandate (and its later reveal) to a specific saved card. */
   card_id: z.string().uuid().optional(),
