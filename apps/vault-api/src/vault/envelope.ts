@@ -50,10 +50,11 @@ export class EnvelopeVaultProvider implements VaultProvider {
   constructor(private readonly kms: Kms) {}
 
   async store(input: StoreInput): Promise<{ vaultRef: string }> {
+    if (!input.aad) throw new Error('AAD is required for envelope encryption');
     const dek = randomBytes(32);
     const iv = randomBytes(IV_LEN);
     const cipher = createCipheriv('aes-256-gcm', dek, iv);
-    if (input.aad) cipher.setAAD(Buffer.from(input.aad, 'utf8'));
+    cipher.setAAD(Buffer.from(input.aad, 'utf8'));
     const ciphertext = Buffer.concat([
       cipher.update(Buffer.from(input.value, 'utf8')),
       cipher.final(),
@@ -74,10 +75,13 @@ export class EnvelopeVaultProvider implements VaultProvider {
   }
 
   async reveal(input: RevealInput): Promise<{ value: string }> {
+    if (!input.aad) throw new Error('AAD is required for envelope decryption');
     const bundle = deserialize(input.vaultRef);
+    if (bundle.v !== VERSION) throw new Error(`Unsupported vault bundle version ${bundle.v}`);
+    if (bundle.k !== this.kms.keyId) throw new Error('Vault bundle was wrapped by a different key');
     const dek = await this.kms.unwrap(Buffer.from(bundle.w, 'base64'));
     const decipher = createDecipheriv('aes-256-gcm', dek, Buffer.from(bundle.i, 'base64'));
-    if (input.aad) decipher.setAAD(Buffer.from(input.aad, 'utf8'));
+    decipher.setAAD(Buffer.from(input.aad, 'utf8'));
     decipher.setAuthTag(Buffer.from(bundle.t, 'base64'));
     const plaintext = Buffer.concat([
       decipher.update(Buffer.from(bundle.c, 'base64')),

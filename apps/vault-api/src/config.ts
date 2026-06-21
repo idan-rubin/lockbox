@@ -1,67 +1,131 @@
 import { z } from 'zod';
 
-/** Environment configuration, validated at startup. Fail fast on bad config. */
+const MAX_CVV_TTL_MINUTES = 60;
+
+const DEV_SECRET_LITERALS = [
+  'change-me',
+  'dev-only-do-not-use-in-prod',
+  'dev-session-secret-change-me',
+  'local-dev-secret-change-me',
+  'local-dev-session-secret-change-me',
+  'local-dev',
+];
+
 const configSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(8080),
   LOG_LEVEL: z.string().default('info'),
+  LOCKBOX_TRUST_PROXY: z.string().optional(),
 
-  // Datastores (optional: when absent, the service uses in-memory stores — dev/test only).
   DATABASE_URL: z.string().optional(),
   REDIS_URL: z.string().optional(),
 
-  // Vault provider selection (pluggable; concrete provider is unnamed/config-driven).
   LOCKBOX_VAULT_PROVIDER: z.enum(['envelope', 'provider-backed']).default('envelope'),
   LOCKBOX_KMS_KEY_ID: z.string().default('local-dev'),
-  // For the envelope provider in non-production: key material used to derive the local KEK.
   LOCKBOX_KMS_SECRET: z.string().optional(),
-  // For the provider-backed vault: the compliant cloud vault endpoint + token (unnamed provider).
   LOCKBOX_VAULT_URL: z.string().optional(),
   LOCKBOX_VAULT_TOKEN: z.string().optional(),
-  // KMS for the envelope provider: 'local' (dev only) or 'transit' (HashiCorp Vault transit).
   LOCKBOX_KMS: z.enum(['local', 'transit']).default('local'),
   LOCKBOX_TRANSIT_ADDR: z.string().optional(),
   LOCKBOX_TRANSIT_TOKEN: z.string().optional(),
   LOCKBOX_TRANSIT_KEY_NAME: z.string().default('lockbox'),
 
-  // Security windows.
-  LOCKBOX_CVV_TTL_MINUTES: z.coerce.number().int().positive().default(60),
-  LOCKBOX_REVEAL_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+  LOCKBOX_CVV_TTL_MINUTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(MAX_CVV_TTL_MINUTES)
+    .default(MAX_CVV_TTL_MINUTES),
+  LOCKBOX_REVEAL_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().max(3600).default(300),
 
-  // Hosted-fields isolation: origin(s) allowed to call /api/iframe/* and embed the fields.
   LOCKBOX_IFRAME_ORIGIN: z.string().default('http://localhost:5173'),
   LOCKBOX_FRAME_ANCESTORS: z.string().default('http://localhost:3000'),
 
-  // Where compiled SQL migrations live (applied on startup when DATABASE_URL is set).
   LOCKBOX_MIGRATIONS_DIR: z.string().default('drizzle'),
 
-  // Optional dev/e2e bootstrap: seed a tenant + key pair so the service is usable without an
-  // admin API. Provide all three to enable. The tenant id must be a UUID.
   LOCKBOX_SEED_TENANT_ID: z.string().optional(),
   LOCKBOX_SEED_PUBLIC_KEY: z.string().optional(),
   LOCKBOX_SEED_SECRET_KEY: z.string().optional(),
 
-  // Browser sessions: HMAC secret to mint/verify user-bound client tokens (required in prod).
   LOCKBOX_SESSION_SECRET: z.string().optional(),
   LOCKBOX_SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(900),
 });
 
 export type Config = z.infer<typeof configSchema>;
 
+function isHttps(url: string | undefined): boolean {
+  return !!url && url.startsWith('https://');
+}
+
+function origins(csv: string): string[] {
+  return csv
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
+function isPublicHttpsOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    return u.protocol === 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config = configSchema.parse(env);
   const problems: string[] = [];
   const isProd = config.NODE_ENV === 'production';
-  // A configured database means persisted card data, which must never be protected by
-  // predictable, identifier-derived default secrets — hold it to production-grade key custody
+  // A configured database means persisted card data — hold it to production-grade key custody
   // regardless of NODE_ENV, so forgetting NODE_ENV=production cannot silently fail open.
   const persistent = Boolean(config.DATABASE_URL);
 
   if (isProd) {
     if (!config.DATABASE_URL) problems.push('DATABASE_URL is required');
     if (!config.REDIS_URL) problems.push('REDIS_URL is required');
+    if (config.REDIS_URL && !config.REDIS_URL.startsWith('rediss://')) {
+      problems.push('REDIS_URL must use TLS (rediss://) in production');
+    }
+    for (const o of [config.LOCKBOX_IFRAME_ORIGIN, ...origins(config.LOCKBOX_FRAME_ANCESTORS)]) {
+      if (!isPublicHttpsOrigin(o)) {
+        problems.push(`origin must be a non-localhost https URL in production: ${o}`);
+      }
+    }
+    if (
+      config.LOCKBOX_SEED_TENANT_ID ||
+      config.LOCKBOX_SEED_PUBLIC_KEY ||
+      config.LOCKBOX_SEED_SECRET_KEY
+    ) {
+      problems.push('LOCKBOX_SEED_* must not be set in production');
+    }
   }
+
+  if (config.NODE_ENV !== 'development') {
+    for (const [name, value] of Object.entries({
+      LOCKBOX_SESSION_SECRET: config.LOCKBOX_SESSION_SECRET,
+      LOCKBOX_KMS_SECRET: config.LOCKBOX_KMS_SECRET,
+      LOCKBOX_VAULT_TOKEN: config.LOCKBOX_VAULT_TOKEN,
+      LOCKBOX_TRANSIT_TOKEN: config.LOCKBOX_TRANSIT_TOKEN,
+    })) {
+      if (value && DEV_SECRET_LITERALS.includes(value)) {
+        problems.push(`${name} is a known dev placeholder; set a real secret`);
+      }
+    }
+  }
+
+  if (
+    config.LOCKBOX_VAULT_PROVIDER === 'provider-backed' &&
+    isProd &&
+    !isHttps(config.LOCKBOX_VAULT_URL)
+  ) {
+    problems.push('LOCKBOX_VAULT_URL must be https in production');
+  }
+  if (config.LOCKBOX_KMS === 'transit' && isProd && !isHttps(config.LOCKBOX_TRANSIT_ADDR)) {
+    problems.push('LOCKBOX_TRANSIT_ADDR must be https in production');
+  }
+
   if (isProd || persistent) {
     if (!config.LOCKBOX_SESSION_SECRET) {
       problems.push('LOCKBOX_SESSION_SECRET is required');
@@ -70,8 +134,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       if (isProd) {
         problems.push('LOCKBOX_KMS must not be "local" (use a real KMS such as transit)');
       } else if (!config.LOCKBOX_KMS_SECRET) {
-        // A persistent dev stack may use the local KMS, but only with explicit key material —
-        // never a KEK derived from the non-secret LOCKBOX_KMS_KEY_ID.
         problems.push('LOCKBOX_KMS_SECRET is required when persisting with the local KMS');
       }
     }

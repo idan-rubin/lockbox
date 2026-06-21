@@ -12,3 +12,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Keep the SHA-pinned base images in both Dockerfiles patched (tag + digest).
+  - package-ecosystem: docker
+    directory: /apps/vault-api
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /apps/hosted-fields
+    schedule:
+      interval: weekly

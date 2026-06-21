@@ -1,13 +1,14 @@
+import { z } from 'zod';
 import type { DeleteInput, RevealInput, StoreInput, VaultProvider } from './provider.js';
+
+const TIMEOUT_MS = 5000;
+
+const storeSchema = z.object({ id: z.string() });
+const revealSchema = z.object({ value: z.string() });
 
 export interface ProviderBackedVaultOptions {
   baseUrl: string;
   token: string;
-}
-
-async function readJson<T>(res: Response): Promise<T> {
-  const data: unknown = await res.json();
-  return data as T;
 }
 
 /**
@@ -38,10 +39,10 @@ export class ProviderBackedVault implements VaultProvider {
         aad: input.aad,
         ttl_seconds: input.ttlSeconds,
       }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`Vault store failed (${res.status})`);
-    const body = await readJson<{ id: string }>(res);
-    return { vaultRef: body.id };
+    return { vaultRef: storeSchema.parse(await res.json()).id };
   }
 
   async reveal(input: RevealInput): Promise<{ value: string }> {
@@ -51,24 +52,27 @@ export class ProviderBackedVault implements VaultProvider {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify({ tenant_id: input.tenantId, aad: input.aad }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
       },
     );
     if (!res.ok) throw new Error(`Vault reveal failed (${res.status})`);
-    const body = await readJson<{ value: string }>(res);
-    return { value: body.value };
+    return { value: revealSchema.parse(await res.json()).value };
   }
 
   async delete(input: DeleteInput): Promise<void> {
     const res = await fetch(
       `${this.options.baseUrl}/v1/secrets/${encodeURIComponent(input.vaultRef)}`,
-      { method: 'DELETE', headers: this.headers() },
+      { method: 'DELETE', headers: this.headers(), signal: AbortSignal.timeout(TIMEOUT_MS) },
     );
     if (!res.ok && res.status !== 404) throw new Error(`Vault delete failed (${res.status})`);
   }
 
   async health(): Promise<{ ok: boolean }> {
     try {
-      const res = await fetch(`${this.options.baseUrl}/health`, { headers: this.headers() });
+      const res = await fetch(`${this.options.baseUrl}/health`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
       return { ok: res.ok };
     } catch {
       return { ok: false };

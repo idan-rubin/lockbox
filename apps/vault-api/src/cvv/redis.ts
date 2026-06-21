@@ -1,5 +1,8 @@
 import type { Redis } from 'ioredis';
+import { z } from 'zod';
 import type { CvvSession, CvvStore } from './store.js';
+
+const payloadSchema = z.object({ vaultRef: z.string(), expiresAt: z.string() });
 
 /**
  * Redis-backed transient CVV store. Native key expiry (EX) guarantees the CVV reference
@@ -26,8 +29,7 @@ export class RedisCvvStore implements CvvStore {
   async get(key: string, now: Date): Promise<CvvSession | null> {
     const raw = await this.redis.get(this.redisKey(key));
     if (raw === null) return null;
-    const parsed: unknown = JSON.parse(raw);
-    const session = parsed as { vaultRef: string; expiresAt: string };
+    const session = payloadSchema.parse(JSON.parse(raw));
     const expiresAt = new Date(session.expiresAt);
     if (expiresAt.getTime() <= now.getTime()) {
       await this.delete(key);

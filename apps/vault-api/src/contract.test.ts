@@ -201,4 +201,75 @@ describe('vault-api contract', () => {
     expect(res.json<ApiError>().error.code).toBe('validation_error');
     await app.close();
   });
+
+  it('returns a clean 400 (not 500) when the request body fails schema validation', async () => {
+    const { app } = await buildTestApp();
+    const res = await tokenize(app, { cvv: 'not-numeric' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ApiError>().error.code).toBe('validation_error');
+    await app.close();
+  });
+
+  it('rejects an expired card at tokenize', async () => {
+    const { app } = await buildTestApp(makeClock());
+    const res = await tokenize(app, { card_exp: '01/20' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ApiError>().error.code).toBe('validation_error');
+    await app.close();
+  });
+
+  it('writes an audit trail for reveal-token mint, success, and failure', async () => {
+    const { app, mandateId, audit } = await setupRevealableCard();
+    const { reveal_token } = (
+      await requestRevealToken(app, mandateId)
+    ).json<RequestRevealTokenResponse>();
+    await reveal(app, reveal_token);
+    await reveal(app, reveal_token); // reused -> failure
+
+    const events = audit.events.map((e) => e.event);
+    expect(events).toContain('reveal_token_minted');
+    expect(events).toContain('reveal_succeeded');
+    expect(events).toContain('reveal_failed');
+    expect(JSON.stringify(audit.events)).not.toContain('4242424242424242');
+    await app.close();
+  });
+
+  it('binds a mandate to a specific card and rejects an unknown card_id', async () => {
+    const built = await buildTestApp();
+    const tok = (await tokenize(built.app)).json<TokenizeResponse>();
+    const bound = await built.app.inject({
+      method: 'POST',
+      url: '/api/v2/mandate/create',
+      headers: skHeaders,
+      payload: {
+        product: 'P',
+        price: 10,
+        currency: 'USD',
+        merchant: 'm',
+        merchant_link: 'https://m.example',
+        product_description: 'd',
+        mode: 'test',
+        card_id: tok.paymentMethod.id,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+
+    const unknown = await built.app.inject({
+      method: 'POST',
+      url: '/api/v2/mandate/create',
+      headers: skHeaders,
+      payload: {
+        product: 'P',
+        price: 10,
+        currency: 'USD',
+        merchant: 'm',
+        merchant_link: 'https://m.example',
+        product_description: 'd',
+        mode: 'test',
+        card_id: '11111111-1111-4111-8111-111111111111',
+      },
+    });
+    expect(unknown.statusCode).toBe(404);
+    await built.app.close();
+  });
 });

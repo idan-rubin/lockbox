@@ -1,3 +1,4 @@
+import { InMemoryAuditStore } from './audit/store.js';
 import { hashSecret } from './auth/keys.js';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
@@ -40,7 +41,8 @@ export async function buildTestApp(clock: TestClock = makeClock()) {
 
   const store = new InMemoryStore();
   const cvv = new InMemoryCvvStore();
-  const built = await buildApp({ config, store, cvv, clock: clock.now });
+  const audit = new InMemoryAuditStore();
+  const built = await buildApp({ config, store, cvv, audit, clock: clock.now });
 
   await store.insertApiKey({
     id: 'k-secret',
@@ -57,5 +59,5 @@ export async function buildTestApp(clock: TestClock = makeClock()) {
     mode: 'test',
   });
 
-  return { ...built, clock };
+  return { ...built, audit, clock };
 }

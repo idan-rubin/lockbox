@@ -11,6 +11,10 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { authenticate, authenticateBrowser, bearerToken, requireUserId } from '../auth/context.js';
 import type { RouteDeps } from './deps.js';
 
+const revealRateLimit = {
+  config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+} as const;
+
 /** The four byte-compatible v2 endpoints plus session minting. */
 export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
   return (app) => {
@@ -23,7 +27,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
         },
       },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'secret');
+        const auth = await authenticate(req, deps.store);
         return deps.service.createMandate(auth.tenantId, auth.userId, req.body);
       },
     );
@@ -33,7 +37,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/v2/session',
       { schema: { response: { 200: createSessionResponseSchema } } },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'secret');
+        const auth = await authenticate(req, deps.store);
         const { token, expiresAt } = deps.sessions.mint(
           auth.tenantId,
           auth.userId,
@@ -47,24 +51,30 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     app.post(
       '/api/v2/wallet/request_card_reveal_token',
       {
+        ...revealRateLimit,
         schema: {
           body: requestRevealTokenRequestSchema,
           response: { 200: requestRevealTokenResponseSchema },
         },
       },
       async (req) => {
-        const auth = await authenticate(req, deps.store, 'secret');
-        return deps.service.requestRevealToken(auth.tenantId, auth.userId, req.body.mandate_id);
+        const auth = await authenticate(req, deps.store);
+        return deps.service.requestRevealToken(auth.tenantId, auth.userId, req.body.mandate_id, {
+          ip: req.ip,
+          requestId: req.id,
+        });
       },
     );
 
+    // Authorized by the single-use bearer reveal token; x-user-id is a binding hint, not a
+    // security boundary (the token itself is the credential — see SECURITY.md).
     app.get(
       '/api/v2/wallet/reveal_card_details',
-      { schema: { response: { 200: revealCardDetailsResponseSchema } } },
+      { ...revealRateLimit, schema: { response: { 200: revealCardDetailsResponseSchema } } },
       async (req) => {
         const userId = requireUserId(req);
         const token = bearerToken(req);
-        return deps.service.revealCardDetails(userId, token);
+        return deps.service.revealCardDetails(userId, token, { ip: req.ip, requestId: req.id });
       },
     );
 

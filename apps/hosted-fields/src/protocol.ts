@@ -14,3 +14,17 @@ export function isHostMessage(value: unknown): value is HostToIframeMessage {
     typeof record.channelId === 'string'
   );
 }
+
+export interface BoundSession {
+  channelId: string;
+  hostOrigin: string;
+}
+
+/** A post-init command is honored only from the binding embedder on the pinned channel. */
+export function acceptsCommand(
+  session: BoundSession | null,
+  message: { channelId: string },
+  origin: string,
+): boolean {
+  return !!session && origin === session.hostOrigin && message.channelId === session.channelId;
+}

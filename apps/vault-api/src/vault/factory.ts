@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Config } from '../config.js';
 import { type Kms, LocalKms } from '../crypto/kms.js';
 import { TransitKms } from '../crypto/transit-kms.js';
@@ -16,7 +17,8 @@ function createKms(config: Config): Kms {
       keyName: config.LOCKBOX_TRANSIT_KEY_NAME,
     });
   }
-  const secret = config.LOCKBOX_KMS_SECRET ?? config.LOCKBOX_KMS_KEY_ID;
+  // No explicit secret => non-persistent (loadConfig enforces it), so an ephemeral key is safe.
+  const secret = config.LOCKBOX_KMS_SECRET ?? randomBytes(32).toString('hex');
   return new LocalKms(config.LOCKBOX_KMS_KEY_ID, secret);
 }
 

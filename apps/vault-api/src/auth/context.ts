@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { LockboxHeaders } from '@lockbox/types';
 import { Errors } from '../errors.js';
-import type { ApiKeyKind, Store } from '../store/types.js';
+import type { Store } from '../store/types.js';
 import { hashSecret } from './keys.js';
 import type { SessionSigner } from './session.js';
 
@@ -15,23 +15,18 @@ function headerString(req: FastifyRequest, name: string): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-/** Resolve tenant + user from an API key of the required scope. Tenant comes from the key. */
-export async function authenticate(
-  req: FastifyRequest,
-  store: Store,
-  requiredKind: ApiKeyKind,
-): Promise<AuthContext> {
+/** Server-to-server auth: the secret API key (x-api-key) + x-user-id. Tenant comes from the key. */
+export async function authenticate(req: FastifyRequest, store: Store): Promise<AuthContext> {
   const userId = headerString(req, LockboxHeaders.UserId);
   if (!userId) {
     throw Errors.unauthorized(`Missing ${LockboxHeaders.UserId}`);
   }
-  const keyHeader = requiredKind === 'secret' ? LockboxHeaders.ApiKey : LockboxHeaders.PublicKey;
-  const presented = headerString(req, keyHeader);
+  const presented = headerString(req, LockboxHeaders.ApiKey);
   if (!presented) {
-    throw Errors.unauthorized(`Missing ${keyHeader}`);
+    throw Errors.unauthorized(`Missing ${LockboxHeaders.ApiKey}`);
   }
   const record = await store.findApiKeyByHash(hashSecret(presented));
-  if (!record || record.kind !== requiredKind) {
+  if (!record || record.kind !== 'secret') {
     throw Errors.unauthorized('Invalid API key');
   }
   return { tenantId: record.tenantId, userId };

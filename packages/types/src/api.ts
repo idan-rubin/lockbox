@@ -12,7 +12,12 @@ import { z } from 'zod';
 export const LockboxHeaders = {
   /** Server secret key — authorizes mandate creation + reveal-token minting. */
   ApiKey: 'x-api-key',
-  /** Browser-exposable public key — tokenize + manage cards; never reveals. */
+  /**
+   * DEPRECATED legacy wire constant. The public key is NOT accepted as a credential: a
+   * browser-exposable key can never assert a user (IDOR), so browser/iframe traffic uses a
+   * server-minted, user-bound session token (`Session`) instead. Retained only so existing
+   * clients that still send the header get a clean 401 rather than a protocol mismatch.
+   */
   PublicKey: 'x-public-key',
   /** End-user identifier within a tenant. */
   UserId: 'x-user-id',
@@ -25,12 +30,14 @@ export type MandateMode = z.infer<typeof mandateMode>;
 
 // --- POST /api/v2/mandate/create ---
 export const createMandateRequestSchema = z.object({
-  product: z.string(),
-  price: z.number(),
-  currency: z.string(),
-  merchant: z.string(),
-  merchant_link: z.string(),
-  product_description: z.string(),
+  product: z.string().min(1).max(512),
+  price: z.number().finite().nonnegative().max(1e12),
+  currency: z.string().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter code'),
+  merchant: z.string().min(1).max(256),
+  merchant_link: z.string().url().max(2048),
+  product_description: z.string().max(2048),
+  /** Optional: bind this mandate (and its later reveal) to a specific saved card. */
+  card_id: z.string().uuid().optional(),
   mode: mandateMode.default('live'),
 });
 export type CreateMandateRequest = z.infer<typeof createMandateRequestSchema>;
@@ -69,7 +76,7 @@ export const revealCardDetailsResponseSchema = z.object({
 });
 export type RevealCardDetailsResponse = z.infer<typeof revealCardDetailsResponseSchema>;
 
-// --- GET /api/v2/wallet/payment-methods (x-public-key) ---
+// --- GET /api/v2/wallet/payment-methods (server-minted session token, or secret key) ---
 export const paymentMethodSchema = z.object({
   id: z.string(),
   lastFourDigits: z.string(),

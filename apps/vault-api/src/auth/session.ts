@@ -1,8 +1,10 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 export interface SessionClaims {
   tenantId: string;
   userId: string;
+  jti: string;
+  issuedAt: number;
 }
 
 /**
@@ -19,9 +21,10 @@ export class SessionSigner {
     ttlSeconds: number,
     now: Date,
   ): { token: string; expiresAt: Date } {
-    const exp = Math.floor(now.getTime() / 1000) + ttlSeconds;
+    const iat = Math.floor(now.getTime() / 1000);
+    const exp = iat + ttlSeconds;
     const payload = Buffer.from(
-      JSON.stringify({ t: tenantId, u: userId, e: exp }),
+      JSON.stringify({ t: tenantId, u: userId, e: exp, i: iat, j: randomUUID() }),
       'utf8',
     ).toString('base64url');
     return { token: `${payload}.${this.sign(payload)}`, expiresAt: new Date(exp * 1000) };
@@ -38,7 +41,7 @@ export class SessionSigner {
     if (sig.length !== expected.length) return null;
     if (!timingSafeEqual(sig, expected)) return null;
 
-    let claims: { t?: unknown; u?: unknown; e?: unknown };
+    let claims: { t?: unknown; u?: unknown; e?: unknown; i?: unknown; j?: unknown };
     try {
       claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as typeof claims;
     } catch {
@@ -52,7 +55,12 @@ export class SessionSigner {
       return null;
     }
     if (claims.e * 1000 <= now.getTime()) return null;
-    return { tenantId: claims.t, userId: claims.u };
+    return {
+      tenantId: claims.t,
+      userId: claims.u,
+      jti: typeof claims.j === 'string' ? claims.j : '',
+      issuedAt: typeof claims.i === 'number' ? claims.i : 0,
+    };
   }
 
   private sign(payload: string): string {

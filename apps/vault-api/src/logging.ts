@@ -5,21 +5,26 @@ import type { Config } from './config.js';
  * Paths that must NEVER appear in logs. Cardholder data, secrets, and reveal tokens
  * are redacted at the logger level as a defense-in-depth control (see SECURITY.md).
  */
-export const REDACT_PATHS = [
+const SENSITIVE_KEYS = [
   'card_number',
   'card_cvv',
   'cvv',
   'pan',
   'pan_enc',
   'reveal_token',
+  'reveal_token_hash',
+  'client_token',
   'vaultRef',
-  '*.card_number',
-  '*.card_cvv',
-  '*.cvv',
-  '*.reveal_token',
-  '*.vaultRef',
+  'value',
+];
+
+export const REDACT_PATHS = [
+  ...SENSITIVE_KEYS,
+  ...SENSITIVE_KEYS.map((k) => `*.${k}`),
+  'req.body',
   'req.headers["x-api-key"]',
   'req.headers["x-public-key"]',
+  'req.headers["x-lockbox-session"]',
   'req.headers.authorization',
 ];
 

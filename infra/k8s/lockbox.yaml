@@ -22,6 +22,8 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: vault-api
           # CI sets the SHA-pinned tag via a kustomize overlay (never :latest).
@@ -60,6 +62,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
 ---
 apiVersion: v1
 kind: Service
@@ -92,18 +96,38 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: hosted-fields
           image: lockbox/hosted-fields:0.0.0
           imagePullPolicy: IfNotPresent
+          # nginx-unprivileged (non-root, uid 101) serves on 8080.
           ports:
-            - containerPort: 80
+            - containerPort: 8080
           resources:
             requests:
               cpu: 25m
               memory: 32Mi
             limits:
               memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # nginx-unprivileged needs writable temp/cache/run paths; with a
+          # read-only root filesystem these must be emptyDir volumes.
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: nginx-cache, mountPath: /var/cache/nginx }
+            - { name: nginx-run, mountPath: /var/run }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: nginx-cache, emptyDir: {} }
+        - { name: nginx-run, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service
@@ -115,4 +139,129 @@ spec:
     app: hosted-fields
   ports:
     - port: 80
-      targetPort: 80
+      targetPort: 8080
+---
+# =============================================================================
+# NetworkPolicies — segment the cardholder-data environment (CDE).
+# Default-deny both directions, then allow only the flows the CDE needs.
+#
+# PLACEHOLDERS: the ingress-controller namespace label, and the external
+# Postgres / Redis / vault provider / transit-KMS CIDRs+ports below are
+# environment specific (those datastores/providers run OUTSIDE this cluster).
+# Replace them per environment; do not leave 0.0.0.0/0 egress in production.
+# Requires a CNI that enforces NetworkPolicy (Calico, Cilium, etc.).
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: lockbox
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  # No ingress rules => deny all ingress to every pod in the namespace.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: lockbox
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  # No egress rules => deny all egress from every pod in the namespace.
+---
+# Allow DNS resolution (kube-dns) for all pods — needed before any other egress works.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: lockbox
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        # PLACEHOLDER: scope to the kube-system namespace running CoreDNS/kube-dns.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# vault-api ingress: only from the ingress controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-api-ingress
+  namespace: lockbox
+spec:
+  podSelector:
+    matchLabels:
+      app: vault-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # PLACEHOLDER: label of the namespace/pod running the ingress controller.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+# vault-api egress: only to Postgres + Redis + the vault provider + transit KMS.
+# These run OUTSIDE the cluster, so allow specific external CIDRs+ports.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-api-egress
+  namespace: lockbox
+spec:
+  podSelector:
+    matchLabels:
+      app: vault-api
+  policyTypes: [Egress]
+  egress:
+    # Postgres — PLACEHOLDER: replace with the managed-DB CIDR.
+    - to:
+        - ipBlock: { cidr: 10.0.0.0/32 }
+      ports:
+        - { protocol: TCP, port: 5432 }
+    # Redis (use rediss:// TLS in prod) — PLACEHOLDER: replace with the cache CIDR.
+    - to:
+        - ipBlock: { cidr: 10.0.0.1/32 }
+      ports:
+        - { protocol: TCP, port: 6379 }
+    # Vault provider + transit KMS (HTTPS) — PLACEHOLDER: replace with provider CIDR(s).
+    - to:
+        - ipBlock: { cidr: 10.0.0.2/32 }
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 8200 }
+---
+# hosted-fields ingress: only from the ingress controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hosted-fields-ingress
+  namespace: lockbox
+spec:
+  podSelector:
+    matchLabels:
+      app: hosted-fields
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # PLACEHOLDER: label of the namespace/pod running the ingress controller.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - { protocol: TCP, port: 8080 }

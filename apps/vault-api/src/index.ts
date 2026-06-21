@@ -6,7 +6,12 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const backends = await createBackends(config);
   await seedApiKeys(backends.store, config);
-  const { app } = await buildApp({ config, store: backends.store, cvv: backends.cvv });
+  const { app } = await buildApp({
+    config,
+    store: backends.store,
+    cvv: backends.cvv,
+    audit: backends.audit,
+  });
 
   const shutdown = (signal: string) => {
     app.log.info({ signal }, 'shutting_down');
