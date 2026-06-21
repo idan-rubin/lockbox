@@ -203,6 +203,27 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
+  it('rejects a non-http(s) merchant_link (stored-XSS guard)', async () => {
+    const { app } = await buildTestApp();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v2/mandate/create',
+      headers: skHeaders,
+      payload: {
+        product: 'P',
+        price: 1,
+        currency: 'USD',
+        merchant: 'm',
+        merchant_link: 'javascript:alert(document.cookie)',
+        product_description: 'd',
+        mode: 'test',
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ApiError>().error.code).toBe('validation_error');
+    await app.close();
+  });
+
   it('returns a clean 400 (not 500) when the request body fails schema validation', async () => {
     const { app } = await buildTestApp();
     const res = await tokenize(app, { cvv: 'not-numeric' });
