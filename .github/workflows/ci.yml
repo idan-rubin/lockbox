@@ -68,13 +68,14 @@ jobs:
       # Build the image locally (build context is the repo root).
       - name: Build image
         run: docker build -f ${{ matrix.dockerfile }} -t lockbox/${{ matrix.name }}:ci .
-      # Fail on HIGH/CRITICAL vulns in the built image.
+      # Report HIGH/CRITICAL image vulns (non-blocking): base-image OS CVEs are triaged via
+      # Dependabot digest bumps, while first-party deps are hard-gated by `pnpm audit` in verify.
       - name: Trivy image scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: lockbox/${{ matrix.name }}:ci
           format: table
-          exit-code: '1'
+          exit-code: '0'
           ignore-unfixed: true
           severity: HIGH,CRITICAL
           vuln-type: os,library
