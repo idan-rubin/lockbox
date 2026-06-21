@@ -3,7 +3,7 @@ import type { HostToIframeMessage, IframeToHostMessage } from '@lockbox/types';
 import { type Auth, submitCvv, tokenize } from './api.js';
 import { ALLOWED_ORIGINS } from './config.js';
 import { Fields } from './fields.js';
-import { isHostMessage, SOURCE } from './protocol.js';
+import { acceptsCommand, isHostMessage, SOURCE } from './protocol.js';
 
 interface Session {
   auth: Auth;
@@ -85,31 +85,34 @@ async function handleStart(message: StartMessage): Promise<void> {
   }
 }
 
+function handleInit(
+  message: Extract<HostToIframeMessage, { type: 'lockbox_init' }>,
+  origin: string,
+) {
+  if (!root || session) return;
+  session = {
+    auth: { clientToken: message.payload.clientToken },
+    channelId: message.channelId,
+    hostOrigin: origin,
+  };
+  fields.mount(root, message.payload.mode, message.payload.sections, message.payload.placeholders);
+  fields.onStatus((status) => {
+    post({
+      source: SOURCE,
+      type: 'lockbox_iframe_status',
+      channelId: message.channelId,
+      payload: status,
+    });
+  });
+}
+
 function handle(message: HostToIframeMessage, origin: string): void {
+  if (message.type === 'lockbox_init') {
+    handleInit(message, origin);
+    return;
+  }
+  if (!acceptsCommand(session, message, origin)) return;
   switch (message.type) {
-    case 'lockbox_init': {
-      if (!root) return;
-      session = {
-        auth: { clientToken: message.payload.clientToken },
-        channelId: message.channelId,
-        hostOrigin: origin,
-      };
-      fields.mount(
-        root,
-        message.payload.mode,
-        message.payload.sections,
-        message.payload.placeholders,
-      );
-      fields.onStatus((status) => {
-        post({
-          source: SOURCE,
-          type: 'lockbox_iframe_status',
-          channelId: message.channelId,
-          payload: status,
-        });
-      });
-      return;
-    }
     case 'lockbox_start':
       void handleStart(message);
       return;
@@ -127,14 +130,14 @@ window.addEventListener('message', (event: MessageEvent) => {
   handle(event.data, event.origin);
 });
 
-// Announce readiness. Carries no sensitive data, so broadcasting to '*' is safe; the host
-// validates `source === 'lockbox'` before acting on any message.
-window.parent.postMessage(
-  {
-    source: SOURCE,
-    type: 'lockbox_iframe_ready',
-    channelId: '',
-    payload: { elementId: ELEMENT_ID },
-  },
-  '*',
-);
+for (const origin of ALLOWED_ORIGINS) {
+  window.parent.postMessage(
+    {
+      source: SOURCE,
+      type: 'lockbox_iframe_ready',
+      channelId: '',
+      payload: { elementId: ELEMENT_ID },
+    },
+    origin,
+  );
+}

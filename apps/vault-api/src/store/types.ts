@@ -34,6 +34,8 @@ export interface MandateRecord {
   id: string;
   tenantId: string;
   userId: string;
+  /** Optional: the specific card this mandate authorizes; reveal is bound to it when set. */
+  cardId?: string | null;
   product: string;
   price: string;
   currency: string;
@@ -84,6 +86,12 @@ export interface Store {
     userId: string,
     now: Date,
   ): Promise<RevealTokenRecord | null>;
+  /**
+   * Compensating action: clear `consumedAt` so a token consumed for an attempt that then
+   * failed for a TRANSIENT reason (e.g. the vault provider was briefly unreachable) can be
+   * retried, instead of being silently burned. Only ever called after a failed reveal.
+   */
+  releaseRevealToken(tokenHash: string, userId: string): Promise<void>;
 
   ping(): Promise<boolean>;
 }

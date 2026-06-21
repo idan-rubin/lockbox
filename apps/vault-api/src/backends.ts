@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { type AuditStore, InMemoryAuditStore } from './audit/store.js';
 import { hashSecret } from './auth/keys.js';
 import type { Config } from './config.js';
 import { type CvvStore, InMemoryCvvStore } from './cvv/store.js';
@@ -8,6 +9,7 @@ import type { Store } from './store/types.js';
 export interface Backends {
   store: Store;
   cvv: CvvStore;
+  audit: AuditStore;
   dispose: () => Promise<void>;
 }
 
@@ -19,15 +21,19 @@ export async function createBackends(config: Config): Promise<Backends> {
   const disposers: Array<() => Promise<void>> = [];
 
   let store: Store;
+  let audit: AuditStore = new InMemoryAuditStore();
   if (config.DATABASE_URL) {
-    const [{ createPostgres }, { migrate }, { PostgresStore }] = await Promise.all([
-      import('./db/client.js'),
-      import('drizzle-orm/postgres-js/migrator'),
-      import('./store/postgres.js'),
-    ]);
+    const [{ createPostgres }, { migrate }, { PostgresStore }, { PostgresAuditStore }] =
+      await Promise.all([
+        import('./db/client.js'),
+        import('drizzle-orm/postgres-js/migrator'),
+        import('./store/postgres.js'),
+        import('./audit/postgres.js'),
+      ]);
     const conn = createPostgres(config.DATABASE_URL);
     await migrate(conn.db, { migrationsFolder: config.LOCKBOX_MIGRATIONS_DIR });
     store = new PostgresStore(conn.db);
+    audit = new PostgresAuditStore(conn.db);
     disposers.push(conn.close);
   } else {
     store = new InMemoryStore();
@@ -51,6 +57,7 @@ export async function createBackends(config: Config): Promise<Backends> {
   return {
     store,
     cvv,
+    audit,
     dispose: async () => {
       for (const disposer of disposers) await disposer();
     },
@@ -59,6 +66,7 @@ export async function createBackends(config: Config): Promise<Backends> {
 
 /** Dev/e2e convenience: seed a tenant's key pair so the service is usable without an admin API. */
 export async function seedApiKeys(store: Store, config: Config): Promise<void> {
+  if (config.NODE_ENV === 'production') return;
   const { LOCKBOX_SEED_TENANT_ID, LOCKBOX_SEED_PUBLIC_KEY, LOCKBOX_SEED_SECRET_KEY } = config;
   if (!LOCKBOX_SEED_TENANT_ID || !LOCKBOX_SEED_PUBLIC_KEY || !LOCKBOX_SEED_SECRET_KEY) return;
   await ensureKey(store, LOCKBOX_SEED_TENANT_ID, 'public', LOCKBOX_SEED_PUBLIC_KEY);

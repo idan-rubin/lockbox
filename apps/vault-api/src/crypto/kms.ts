@@ -16,6 +16,7 @@ export interface Kms {
 const KEK_SALT = Buffer.from('lockbox.kms.kek.v1');
 const IV_LEN = 12;
 const TAG_LEN = 16;
+const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 128 * 1024 * 1024 } as const;
 
 /** Development/test KMS. NOT for production key custody. */
 export class LocalKms implements Kms {
@@ -25,7 +26,7 @@ export class LocalKms implements Kms {
     readonly keyId: string,
     secret: string,
   ) {
-    this.kek = scryptSync(secret, KEK_SALT, 32);
+    this.kek = scryptSync(secret, KEK_SALT, 32, SCRYPT);
   }
 
   wrap(plaintext: Buffer): Promise<Buffer> {

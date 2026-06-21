@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { apiError, LockboxErrorCode } from '@lockbox/types';
-import Fastify from 'fastify';
+import { apiError, LockboxErrorCode, LockboxHeaders } from '@lockbox/types';
+import Fastify, { type FastifyRequest } from 'fastify';
 import {
   hasZodFastifySchemaValidationErrors,
   isResponseSerializationError,
@@ -11,6 +11,8 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
+import { type AuditStore, InMemoryAuditStore, LoggingAuditStore } from './audit/store.js';
+import { hashSecret } from './auth/keys.js';
 import { SessionSigner } from './auth/session.js';
 import { type Clock, systemClock } from './clock.js';
 import type { Config } from './config.js';
@@ -29,7 +31,33 @@ export interface BuildAppOptions {
   config: Config;
   store?: Store;
   cvv?: CvvStore;
+  audit?: AuditStore;
   clock?: Clock;
+}
+
+function header(req: FastifyRequest, name: string): string | undefined {
+  const v = req.headers[name];
+  return Array.isArray(v) ? v[0] : v;
+}
+
+function rateLimitKey(req: FastifyRequest): string {
+  const apiKey = header(req, LockboxHeaders.ApiKey);
+  if (apiKey) return `k:${hashSecret(apiKey)}`;
+  const session = header(req, LockboxHeaders.Session);
+  if (session) return `s:${hashSecret(session)}`;
+  const auth = header(req, 'authorization');
+  if (auth) return `u:${header(req, LockboxHeaders.UserId) ?? ''}:${req.ip}`;
+  return req.ip;
+}
+
+function parseTrustProxy(value: string | undefined): boolean | string[] {
+  if (!value) return false;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export async function buildApp(options: BuildAppOptions) {
@@ -38,27 +66,28 @@ export async function buildApp(options: BuildAppOptions) {
   const cvv = options.cvv ?? new InMemoryCvvStore();
   const clock = options.clock ?? systemClock;
   const vault = createVaultProvider(config);
-  // Production and any persistent deployment must supply LOCKBOX_SESSION_SECRET (enforced in
-  // loadConfig). For in-memory dev/test we fall back to an ephemeral per-process secret rather
-  // than a predictable, identifier-derived value, so tokens can never be forged off a known id.
   const sessions = new SessionSigner(
     config.LOCKBOX_SESSION_SECRET ?? randomBytes(32).toString('hex'),
   );
+
+  const app = Fastify({
+    logger: buildLoggerOptions(config),
+    trustProxy: parseTrustProxy(config.LOCKBOX_TRUST_PROXY),
+  }).withTypeProvider<ZodTypeProvider>();
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  const audit = new LoggingAuditStore(options.audit ?? new InMemoryAuditStore(), app.log);
   const service = new VaultService({
     store,
     vault,
     cvv,
+    audit,
     clock,
     cvvTtlMinutes: config.LOCKBOX_CVV_TTL_MINUTES,
     revealTokenTtlSeconds: config.LOCKBOX_REVEAL_TOKEN_TTL_SECONDS,
   });
 
-  const app = Fastify({ logger: buildLoggerOptions(config) }).withTypeProvider<ZodTypeProvider>();
-  app.setValidatorCompiler(validatorCompiler);
-  app.setSerializerCompiler(serializerCompiler);
-
-  // CORS must allow the host app origins (the SDK calls management endpoints from there) and
-  // the isolated fields origin (the iframe posts card data).
   const allowedOrigins = [
     config.LOCKBOX_IFRAME_ORIGIN,
     ...config.LOCKBOX_FRAME_ANCESTORS.split(',')
@@ -68,7 +97,7 @@ export async function buildApp(options: BuildAppOptions) {
 
   await app.register(helmet);
   await app.register(cors, { origin: allowedOrigins });
-  await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
+  await app.register(rateLimit, { max: 100, timeWindow: '1 minute', keyGenerator: rateLimitKey });
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) {
@@ -98,5 +127,5 @@ export async function buildApp(options: BuildAppOptions) {
   await app.register(iframeRoutes(routeDeps));
 
   await app.ready();
-  return { app, store, service, vault, sessions };
+  return { app, store, service, vault, sessions, audit };
 }

@@ -15,6 +15,13 @@
       "when": 1781914454156,
       "tag": "0001_drop_apikey_fk",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1781914454157,
+      "tag": "0002_security_review",
+      "breakpoints": true
     }
   ]
 }

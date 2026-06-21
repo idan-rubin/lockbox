@@ -11,22 +11,26 @@ import { z } from 'zod';
 
 // --- REST: POST /api/iframe/tokenize ---
 export const billingSchema = z.object({
-  line1: z.string().optional(),
-  city: z.string().optional(),
-  state: z.string().optional(),
-  zip_code: z.string().optional(),
-  country: z.string().optional(),
+  line1: z.string().max(256).optional(),
+  city: z.string().max(128).optional(),
+  state: z.string().max(128).optional(),
+  zip_code: z.string().max(32).optional(),
+  country: z.string().max(64).optional(),
 });
 export type Billing = z.infer<typeof billingSchema>;
 
 export const tokenizeRequestSchema = z.object({
-  card_number: z.string(),
-  /** "MM/YY" */
-  card_exp: z.string(),
+  // Format (Luhn/brand/expiry) is validated server-side; the bound here just caps abuse.
+  card_number: z.string().min(12).max(40),
+  /** "MM/YY" or "MM/YYYY" */
+  card_exp: z.string().max(10),
   /** Optional: capturing CVV at add-time also starts the validity window. */
-  cvv: z.string().optional(),
-  card_holder: z.string(),
-  email: z.string().optional(),
+  cvv: z
+    .string()
+    .regex(/^\d{3,4}$/)
+    .optional(),
+  card_holder: z.string().max(256),
+  email: z.string().max(320).optional(),
   billing: billingSchema.optional(),
 });
 export type TokenizeRequest = z.infer<typeof tokenizeRequestSchema>;
@@ -47,8 +51,8 @@ export type TokenizeResponse = z.infer<typeof tokenizeResponseSchema>;
 
 // --- REST: POST /api/iframe/cvv ---
 export const submitCvvRequestSchema = z.object({
-  cardId: z.string(),
-  cvv: z.string(),
+  cardId: z.string().uuid(),
+  cvv: z.string().regex(/^\d{3,4}$/),
 });
 export type SubmitCvvRequest = z.infer<typeof submitCvvRequestSchema>;
 

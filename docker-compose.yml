@@ -1,11 +1,17 @@
 # Full local stack: Postgres + Redis + vault-api + hosted-fields.
 # Usage: docker compose up --build
+#
+# DEVELOPMENT ONLY. Every secret below is a non-secret placeholder overridable via a
+# local, gitignored .env file (see .env.example). Production must NOT use this compose
+# file — supply real high-entropy secrets and provider-backed crypto out-of-band.
+# Base images are pinned by digest (Dependabot's docker ecosystem keeps them current).
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:dc17045ccfd343b49600570ea734b9c4991cf1c3f3302e67df51e3b402dd55c4
     environment:
       POSTGRES_USER: lockbox
-      POSTGRES_PASSWORD: lockbox
+      # Dev-only password; override via .env. Never reuse outside local dev.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev-only-do-not-use-in-prod}
       POSTGRES_DB: lockbox
     ports:
       - '5432:5432'
@@ -16,7 +22,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     ports:
       - '6379:6379'
     healthcheck:
@@ -34,15 +40,17 @@ services:
       # Production must use NODE_ENV=production with a provider-backed vault or transit KMS.
       NODE_ENV: development
       PORT: '8080'
-      DATABASE_URL: postgres://lockbox:lockbox@postgres:5432/lockbox
+      DATABASE_URL: postgres://lockbox:${POSTGRES_PASSWORD:-dev-only-do-not-use-in-prod}@postgres:5432/lockbox
       REDIS_URL: redis://redis:6379
       LOCKBOX_VAULT_PROVIDER: envelope
       LOCKBOX_KMS: local
       LOCKBOX_KMS_KEY_ID: local
-      # Dev only — supply real key material / a provider-backed vault in production.
-      LOCKBOX_KMS_SECRET: local-dev-secret-change-me
+      # Dev-only secrets with safe placeholder defaults; override via a local .env.
+      # Supply real key material / a provider-backed vault in production. (A runtime
+      # config check rejects these known dev literals outside NODE_ENV=development.)
+      LOCKBOX_KMS_SECRET: ${LOCKBOX_KMS_SECRET:-dev-only-do-not-use-in-prod}
       # Signs user-bound browser session tokens (x-lockbox-session); required in production.
-      LOCKBOX_SESSION_SECRET: local-dev-session-secret-change-me
+      LOCKBOX_SESSION_SECRET: ${LOCKBOX_SESSION_SECRET:-dev-only-do-not-use-in-prod}
       LOCKBOX_IFRAME_ORIGIN: http://localhost:5173
       LOCKBOX_FRAME_ANCESTORS: http://localhost:3000
     ports:
@@ -60,7 +68,8 @@ services:
       args:
         VITE_VAULT_API_URL: http://localhost:8080
         VITE_ALLOWED_ORIGINS: http://localhost:3000
+    # nginx-unprivileged listens on 8080 inside the container.
     ports:
-      - '5173:80'
+      - '5173:8080'
     depends_on:
       - vault-api

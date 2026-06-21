@@ -1,10 +1,10 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
   integer,
   numeric,
   pgTable,
-  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -58,7 +58,14 @@ export const cards = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('cards_tenant_user_idx').on(t.tenantId, t.userId)],
+  (t) => [
+    index('cards_tenant_user_idx').on(t.tenantId, t.userId),
+    // At most one default card per (tenant, user): enforced at the DB so concurrent
+    // default-card elections cannot both win (see VaultService.tokenizeCard).
+    uniqueIndex('cards_one_default_idx')
+      .on(t.tenantId, t.userId)
+      .where(sql`${t.isDefault} = true`),
+  ],
 );
 
 /** Per-transaction authorization (lightweight; mirrors the legacy vault's mandate). */
@@ -66,6 +73,8 @@ export const mandates = pgTable('mandates', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull(),
   userId: text('user_id').notNull(),
+  /** Optional: the specific card this mandate authorizes; reveal is bound to it when set. */
+  cardId: uuid('card_id'),
   product: text('product').notNull(),
   price: numeric('price', { precision: 15, scale: 2 }).notNull(),
   currency: text('currency').notNull(),
@@ -89,15 +98,22 @@ export const revealTokens = pgTable('reveal_tokens', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** Transient CVV sessions. Holds only the encrypted reference + a hard expiry. */
-export const cvvSessions = pgTable(
-  'cvv_sessions',
+// Append-only reveal audit trail (PCI-DSS Req 10). Insert-only; never carries PAN/CVV/token.
+export const revealEvents = pgTable(
+  'reveal_events',
   {
+    id: uuid('id').primaryKey().defaultRandom(),
     tenantId: uuid('tenant_id').notNull(),
-    cardId: uuid('card_id').notNull(),
-    vaultRef: text('vault_ref').notNull(),
-    collectedAt: timestamp('collected_at', { withTimezone: true }).notNull().defaultNow(),
-    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    userId: text('user_id').notNull(),
+    mandateId: uuid('mandate_id'),
+    cardId: uuid('card_id'),
+    event: text('event').notNull(),
+    outcome: text('outcome').notNull(),
+    reason: text('reason'),
+    tokenHashPrefix: text('token_hash_prefix'),
+    requesterIp: text('requester_ip'),
+    requestId: text('request_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.tenantId, t.cardId] })],
+  (t) => [index('reveal_events_tenant_created_idx').on(t.tenantId, t.createdAt)],
 );

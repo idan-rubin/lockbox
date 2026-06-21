@@ -40,7 +40,16 @@ describe('EnvelopeVaultProvider', () => {
       tenantId: 't',
       classification: 'pan',
       value: 'secret',
+      aad: 't:c:pan',
     });
-    await expect(vault.reveal({ tenantId: 't', vaultRef: tamper(vaultRef) })).rejects.toThrow();
+    await expect(
+      vault.reveal({ tenantId: 't', vaultRef: tamper(vaultRef), aad: 't:c:pan' }),
+    ).rejects.toThrow();
+  });
+
+  it('requires AAD to store', async () => {
+    await expect(
+      vault.store({ tenantId: 't', classification: 'pan', value: 'secret' }),
+    ).rejects.toThrow();
   });
 });

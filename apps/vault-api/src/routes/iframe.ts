@@ -27,7 +27,10 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
 
     app.post(
       '/api/iframe/cvv',
-      { schema: { body: submitCvvRequestSchema, response: { 200: submitCvvResponseSchema } } },
+      {
+        config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+        schema: { body: submitCvvRequestSchema, response: { 200: submitCvvResponseSchema } },
+      },
       async (req) => {
         const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
         return deps.service.submitCvv(auth.tenantId, auth.userId, req.body.cardId, req.body.cvv);
