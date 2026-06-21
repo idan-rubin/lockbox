@@ -163,13 +163,6 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
-  async releaseRevealToken(tokenHash: string, userId: string): Promise<void> {
-    await this.db
-      .update(revealTokens)
-      .set({ consumedAt: null })
-      .where(and(eq(revealTokens.tokenHash, tokenHash), eq(revealTokens.userId, userId)));
-  }
-
   async ping(): Promise<boolean> {
     try {
       await this.db.execute(sql`select 1`);

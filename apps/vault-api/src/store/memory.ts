@@ -119,14 +119,6 @@ export class InMemoryStore implements Store {
     return Promise.resolve({ ...token });
   }
 
-  releaseRevealToken(tokenHash: string, userId: string): Promise<void> {
-    const token = this.revealTokens.get(tokenHash);
-    if (token && token.userId === userId) {
-      token.consumedAt = null;
-    }
-    return Promise.resolve();
-  }
-
   ping(): Promise<boolean> {
     return Promise.resolve(true);
   }

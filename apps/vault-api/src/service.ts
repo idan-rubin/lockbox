@@ -9,7 +9,7 @@ import type {
   TokenizeRequest,
   TokenizeResponse,
 } from '@lockbox/types';
-import type { AuditStore } from './audit/store.js';
+import type { AuditStore, RevealAuditRecord } from './audit/store.js';
 import { tokenHashPrefix } from './audit/store.js';
 import { generateRevealToken, hashRevealToken } from './auth/reveal-token.js';
 import { detectBrand, formatExpiry, last4, luhnValid, normalizePan, parseExpiry } from './card.js';
@@ -117,7 +117,7 @@ export class VaultService {
       createdAt: now,
     };
     await this.deps.store.insertRevealToken(record);
-    await this.deps.audit.recordReveal({
+    await this.safeAudit({
       tenantId,
       userId,
       mandateId,
@@ -153,6 +153,9 @@ export class VaultService {
       throw err;
     }
 
+    // A consumed single-use token is burned even if the steps below fail: a vault error throws
+    // to the catch (audited as failure) and the token is NOT re-armed, preserving single-use.
+    let response: RevealCardDetailsResponse;
     try {
       const mandate = await this.deps.store.getMandate(record.tenantId, record.mandateId);
       if (!mandate || mandate.userId !== record.userId) {
@@ -166,41 +169,17 @@ export class VaultService {
       if (!session) {
         throw Errors.cvvExpired();
       }
-
-      let pan: { value: string };
-      let cvv: { value: string };
-      try {
-        pan = await this.deps.vault.reveal({
-          tenantId: record.tenantId,
-          vaultRef: card.vaultRef,
-          aad: panAad(record.tenantId, card.id),
-        });
-        cvv = await this.deps.vault.reveal({
-          tenantId: record.tenantId,
-          vaultRef: session.vaultRef,
-          aad: cvvAad(record.tenantId, card.id),
-        });
-      } catch (err) {
-        // The vault provider failed (likely transient). Un-consume the single-use token so the
-        // caller can retry instead of having it silently burned, then surface the error.
-        await this.deps.store.releaseRevealToken(tokenHash, userId);
-        throw err;
-      }
-
-      await this.deps.audit.recordReveal({
+      const pan = await this.deps.vault.reveal({
         tenantId: record.tenantId,
-        userId: record.userId,
-        mandateId: record.mandateId,
-        cardId: record.cardId,
-        event: 'reveal_succeeded',
-        outcome: 'success',
-        tokenHashPrefix: tokenHashPrefix(tokenHash),
-        requesterIp: ctx.ip ?? null,
-        requestId: ctx.requestId ?? null,
-        at: now,
+        vaultRef: card.vaultRef,
+        aad: panAad(record.tenantId, card.id),
       });
-
-      return {
+      const cvv = await this.deps.vault.reveal({
+        tenantId: record.tenantId,
+        vaultRef: session.vaultRef,
+        aad: cvvAad(record.tenantId, card.id),
+      });
+      response = {
         card_number: pan.value,
         card_exp: formatExpiry(card.expMonth, card.expYear),
         card_cvv: cvv.value,
@@ -217,6 +196,25 @@ export class VaultService {
       await this.auditFailedReveal(record, userId, tokenHash, reason, now, ctx);
       throw err;
     }
+
+    // Reveal succeeded; audit is best-effort so an audit-store hiccup cannot flip the outcome.
+    await this.safeAudit({
+      tenantId: record.tenantId,
+      userId: record.userId,
+      mandateId: record.mandateId,
+      cardId: record.cardId,
+      event: 'reveal_succeeded',
+      outcome: 'success',
+      tokenHashPrefix: tokenHashPrefix(tokenHash),
+      requesterIp: ctx.ip ?? null,
+      requestId: ctx.requestId ?? null,
+      at: now,
+    });
+    return response;
+  }
+
+  private safeAudit(record: RevealAuditRecord): Promise<void> {
+    return this.deps.audit.recordReveal(record).catch(() => undefined);
   }
 
   private async auditFailedReveal(
@@ -227,7 +225,7 @@ export class VaultService {
     now: Date,
     ctx: RequestContext,
   ): Promise<void> {
-    await this.deps.audit.recordReveal({
+    await this.safeAudit({
       tenantId: record?.tenantId ?? 'unknown',
       userId: record?.userId ?? userId,
       mandateId: record?.mandateId ?? null,
@@ -276,11 +274,9 @@ export class VaultService {
       aad: panAad(tenantId, cardId),
     });
 
-    // If anything after the PAN is stored fails, crypto-shred the just-written vault ref so we
-    // never leave an orphaned secret behind.
     try {
       const existing = await this.deps.store.listActiveCards(tenantId, userId);
-      const isDefault = existing.length === 0;
+      const shouldDefault = existing.length === 0;
       const card: CardRecord = {
         id: cardId,
         tenantId,
@@ -297,13 +293,15 @@ export class VaultService {
         billingState: body.billing?.state ?? null,
         billingZip: body.billing?.zip_code ?? null,
         billingCountry: body.billing?.country ?? null,
-        isDefault,
+        isDefault: false,
         isActive: true,
         createdAt: now,
         updatedAt: now,
       };
+      // Insert non-default, then elect via setDefaultCard (clear-then-set) so a concurrent
+      // first-card race can't violate the single-default unique index — the loser just isn't default.
       await this.deps.store.insertCard(card);
-      if (isDefault) {
+      if (shouldDefault) {
         await this.deps.store.setDefaultCard(tenantId, userId, cardId);
       }
       if (body.cvv) {
@@ -319,6 +317,9 @@ export class VaultService {
         },
       };
     } catch (err) {
+      // Crypto-shred the just-written secret. deactivateCard clears the stored vault_ref (which
+      // destroys the envelope DEK); vault.delete removes it from a provider-backed vault.
+      await this.deps.store.deactivateCard(tenantId, userId, cardId).catch(() => undefined);
       await this.deps.vault.delete({ tenantId, vaultRef }).catch(() => undefined);
       throw err;
     }

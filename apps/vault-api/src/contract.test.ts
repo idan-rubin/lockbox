@@ -8,6 +8,7 @@ import type {
   TokenizeResponse,
 } from '@lockbox/types';
 import { describe, expect, it } from 'vitest';
+import { InMemoryAuditStore } from './audit/store.js';
 import {
   buildTestApp,
   makeClock,
@@ -202,6 +203,27 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
+  it('rejects a non-http(s) merchant_link (stored-XSS guard)', async () => {
+    const { app } = await buildTestApp();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v2/mandate/create',
+      headers: skHeaders,
+      payload: {
+        product: 'P',
+        price: 1,
+        currency: 'USD',
+        merchant: 'm',
+        merchant_link: 'javascript:alert(document.cookie)',
+        product_description: 'd',
+        mode: 'test',
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ApiError>().error.code).toBe('validation_error');
+    await app.close();
+  });
+
   it('returns a clean 400 (not 500) when the request body fails schema validation', async () => {
     const { app } = await buildTestApp();
     const res = await tokenize(app, { cvv: 'not-numeric' });
@@ -219,7 +241,10 @@ describe('vault-api contract', () => {
   });
 
   it('writes an audit trail for reveal-token mint, success, and failure', async () => {
-    const { app, mandateId, audit } = await setupRevealableCard();
+    const audit = new InMemoryAuditStore();
+    const { app } = await buildTestApp(makeClock(), audit);
+    await tokenize(app);
+    const mandateId = (await createMandate(app)).json<CreateMandateResponse>().mandate_id;
     const { reveal_token } = (
       await requestRevealToken(app, mandateId)
     ).json<RequestRevealTokenResponse>();
@@ -232,6 +257,25 @@ describe('vault-api contract', () => {
     expect(events).toContain('reveal_failed');
     expect(JSON.stringify(audit.events)).not.toContain('4242424242424242');
     await app.close();
+  });
+
+  it('still returns the card when the success-audit write fails (best-effort audit)', async () => {
+    const failing = {
+      recordReveal: (r: { event: string }) =>
+        r.event === 'reveal_succeeded'
+          ? Promise.reject(new Error('audit down'))
+          : Promise.resolve(),
+    };
+    const built = await buildTestApp(makeClock(), failing);
+    (await tokenize(built.app)).json<TokenizeResponse>();
+    const mandate = (await createMandate(built.app)).json<CreateMandateResponse>();
+    const { reveal_token } = (
+      await requestRevealToken(built.app, mandate.mandate_id)
+    ).json<RequestRevealTokenResponse>();
+    const res = await reveal(built.app, reveal_token);
+    expect(res.statusCode).toBe(200);
+    expect(res.json<RevealCardDetailsResponse>().card_number).toBe('4242424242424242');
+    await built.app.close();
   });
 
   it('binds a mandate to a specific card and rejects an unknown card_id', async () => {
