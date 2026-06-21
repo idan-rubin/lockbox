@@ -1,0 +1,11 @@
+# GitHub Linguist — report this repository as 100% TypeScript.
+# Only .ts/.tsx sources count toward the language statistics; everything else
+# (CSS, HTML, SQL, Dockerfiles, shell, YAML, JS config) is excluded. Any future
+# non-TypeScript file is excluded automatically by the blanket rule below.
+* linguist-detectable=false
+*.ts linguist-detectable=true
+*.tsx linguist-detectable=true
+
+# Generated artifacts: keep out of stats and collapse in diffs.
+pnpm-lock.yaml linguist-generated=true
+apps/vault-api/drizzle/** linguist-generated=true
