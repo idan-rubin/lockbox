@@ -99,6 +99,7 @@ export type HostToIframeMessage =
 // iframe -> host (results + status; only non-sensitive data)
 export type IframeToHostMessage =
   | Envelope<'lockbox_iframe_ready', { elementId: string }>
+  | Envelope<'lockbox_iframe_resize', { height: number }>
   | Envelope<'lockbox_iframe_status', { isValid: boolean; isEmpty: boolean; cardBrand?: string }>
   | Envelope<
       'lockbox_result',

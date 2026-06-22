@@ -104,6 +104,19 @@ function handleInit(
       payload: status,
     });
   });
+
+  // The host renders the iframe with no fixed height, so report content height and keep it in
+  // sync (fields added, validation errors expanding) — otherwise the form is clipped.
+  const postHeight = () => {
+    post({
+      source: SOURCE,
+      type: 'lockbox_iframe_resize',
+      channelId: message.channelId,
+      payload: { height: Math.ceil(document.documentElement.scrollHeight) },
+    });
+  };
+  new ResizeObserver(postHeight).observe(document.documentElement);
+  postHeight();
 }
 
 function handle(message: HostToIframeMessage, origin: string): void {

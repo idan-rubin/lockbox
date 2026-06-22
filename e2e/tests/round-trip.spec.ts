@@ -16,6 +16,11 @@ test('captures a card via the isolated iframe, then reveals it server-side', asy
   await frame.getByLabel('Security code').fill('123');
   await frame.getByLabel('Name on card').fill('Jane Doe');
 
+  // The iframe must auto-size to its content (it is mounted with no fixed height), so every
+  // field is visible instead of clipped at the browser-default ~150px.
+  const iframeBox = await page.locator('iframe[title="Secure card fields"]').boundingBox();
+  expect(iframeBox?.height ?? 0).toBeGreaterThan(250);
+
   // The host can never read the iframe inputs; it only sees the tokenized result.
   await page.getByRole('button', { name: /save card/i }).click();
   await expect(page.getByTestId('result')).toHaveText('saved:4242');
