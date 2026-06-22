@@ -24,7 +24,10 @@ FIELDS_HOST=fields.tovli.local
 ALLOWED_ORIGINS="https://tovli.local,https://beelz.local"
 
 # Fixed local-dev tenant keys (throwaway; never used outside local). Real keys are
-# generated in the hetzner deploy. Format mirrors pk_/sk_ test keys.
+# generated in the hetzner deploy. Format mirrors pk_/sk_ test keys. tenant_id is a UUID
+# column; the value is opaque (the vault maps key -> tenant), so fixed UUIDs are fine.
+TOVLI_TENANT=11111111-1111-1111-1111-111111111111
+BEELZ_TENANT=22222222-2222-2222-2222-222222222222
 TOVLI_PK=pk_test_tovli_localdev
 TOVLI_SK=sk_test_tovli_localdev
 BEELZ_PK=pk_test_beelz_localdev
@@ -90,7 +93,7 @@ kubectl -n "$NS" rollout status deploy/hosted-fields --timeout=120s
 
 # --- 6. Seed tenant keys (one-shot idempotent Job) --------------------------------------
 log "Seeding tenant keys (tovli, beelz)"
-SEED_JSON="[{\"tenantId\":\"tovli\",\"publicKey\":\"${TOVLI_PK}\",\"secretKey\":\"${TOVLI_SK}\",\"mode\":\"test\"},{\"tenantId\":\"beelz\",\"publicKey\":\"${BEELZ_PK}\",\"secretKey\":\"${BEELZ_SK}\",\"mode\":\"test\"}]"
+SEED_JSON="[{\"tenantId\":\"${TOVLI_TENANT}\",\"publicKey\":\"${TOVLI_PK}\",\"secretKey\":\"${TOVLI_SK}\",\"mode\":\"test\"},{\"tenantId\":\"${BEELZ_TENANT}\",\"publicKey\":\"${BEELZ_PK}\",\"secretKey\":\"${BEELZ_SK}\",\"mode\":\"test\"}]"
 kubectl delete job lockbox-seed -n "$NS" --ignore-not-found
 kubectl apply -f - <<YAML
 apiVersion: batch/v1

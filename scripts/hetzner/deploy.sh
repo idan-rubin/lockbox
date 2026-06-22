@@ -31,7 +31,10 @@ FIELDS_IMG="${REGISTRY}/lockbox-hosted-fields:${TAG}"
 VAULT_HOST=vault.tovli.ai
 FIELDS_HOST=fields.tovli.ai
 ALLOWED_ORIGINS="https://tovli.ai,https://www.tovli.ai,https://beelz.ai,https://www.beelz.ai"
-TRANSIT_ADDR="${LOCKBOX_TRANSIT_ADDR:-http://vault.beelz.svc.cluster.local:8200}"
+TRANSIT_ADDR="${LOCKBOX_TRANSIT_ADDR:-https://vault.beelz.svc.cluster.local:8200}"
+# tenant_id is a UUID column; opaque (the vault maps key -> tenant). Stable across envs.
+TOVLI_TENANT=11111111-1111-1111-1111-111111111111
+BEELZ_TENANT=22222222-2222-2222-2222-222222222222
 
 log() { printf '\n\033[1;36m▶ %s\033[0m\n' "$*"; }
 
@@ -100,7 +103,7 @@ TOVLI_PK="$(prod_key lockbox-api-key pk)"
 TOVLI_SK="$(prod_key lockbox-api-secret sk)"
 BEELZ_PK="${BEELZ_PK:-pk_live_$(openssl rand -hex 16)}"
 BEELZ_SK="${BEELZ_SK:-sk_live_$(openssl rand -hex 16)}"
-SEED_JSON="[{\"tenantId\":\"tovli\",\"publicKey\":\"${TOVLI_PK}\",\"secretKey\":\"${TOVLI_SK}\",\"mode\":\"live\"},{\"tenantId\":\"beelz\",\"publicKey\":\"${BEELZ_PK}\",\"secretKey\":\"${BEELZ_SK}\",\"mode\":\"live\"}]"
+SEED_JSON="[{\"tenantId\":\"${TOVLI_TENANT}\",\"publicKey\":\"${TOVLI_PK}\",\"secretKey\":\"${TOVLI_SK}\",\"mode\":\"live\"},{\"tenantId\":\"${BEELZ_TENANT}\",\"publicKey\":\"${BEELZ_PK}\",\"secretKey\":\"${BEELZ_SK}\",\"mode\":\"live\"}]"
 kubectl delete job lockbox-seed -n "$NS" --ignore-not-found
 kubectl apply -f - <<YAML
 apiVersion: batch/v1
