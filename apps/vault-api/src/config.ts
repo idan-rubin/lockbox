@@ -16,6 +16,13 @@ const configSchema = z.object({
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(8080),
   LOG_LEVEL: z.string().default('info'),
+  // Pretty (pino-pretty) logs are a local-dev nicety; pino-pretty is a devDependency and is
+  // absent from the production image. Deployed environments always emit JSON. Off by default;
+  // `pnpm dev` opts in. Never couple this to NODE_ENV (the prod image lacks the transport).
+  LOG_PRETTY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   LOCKBOX_TRUST_PROXY: z.string().optional(),
 
   DATABASE_URL: z.string().optional(),

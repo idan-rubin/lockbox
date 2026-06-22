@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Base = the cardholder-data workloads (vault-api + hosted-fields) only.
+# NetworkPolicies (CDE segmentation) and ingress are environment-specific and
+# live in the overlays; the local cluster needs neither, prod needs both.
+resources:
+  - workloads.yaml

@@ -1,0 +1,103 @@
+# Cardholder-data-environment NetworkPolicies (reference; NOT applied by the overlays).
+#
+# These default-deny ingress + egress for the lockbox namespace and then allow only the
+# flows the CDE needs. Enforcement requires a NetworkPolicy-capable CNI (Calico, Cilium, …);
+# k3s ships flannel and docker-desktop's CNI do NOT enforce them, so applying them there is a
+# no-op. Apply once a NP-enforcing CNI is in place AND the placeholders below are replaced for
+# the target environment (ingress-controller labels; Postgres/Redis/provider/KMS reachability).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: lockbox
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: lockbox
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: lockbox
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# vault-api ingress: only from the ingress controller. PLACEHOLDER: set the controller's
+# namespace label (Traefik on Hetzner; ingress-nginx elsewhere).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-api-ingress
+  namespace: lockbox
+spec:
+  podSelector:
+    matchLabels:
+      app: vault-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+# vault-api egress: Postgres + Redis + vault provider + transit KMS. On Hetzner these run
+# in-cluster (tovli ns); PLACEHOLDER selectors below — narrow to the real datastores.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-api-egress
+  namespace: lockbox
+spec:
+  podSelector:
+    matchLabels:
+      app: vault-api
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tovli
+      ports:
+        - { protocol: TCP, port: 5432 }
+        - { protocol: TCP, port: 6379 }
+        - { protocol: TCP, port: 8200 }
+        - { protocol: TCP, port: 443 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hosted-fields-ingress
+  namespace: lockbox
+spec:
+  podSelector:
+    matchLabels:
+      app: hosted-fields
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: TCP, port: 8080 }

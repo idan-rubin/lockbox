@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-api
+  namespace: lockbox
+spec:
+  template:
+    spec:
+      containers:
+        - name: vault-api
+          # Prod (Hetzner). Envelope provider with the KEK held in the HashiCorp Vault
+          # transit engine (the key never leaves Vault). To move PAN storage fully into the
+          # unnamed compliant cloud vault, set LOCKBOX_VAULT_PROVIDER=provider-backed and
+          # supply LOCKBOX_VAULT_URL/LOCKBOX_VAULT_TOKEN in lockbox-secrets.
+          env:
+            - { name: LOCKBOX_VAULT_PROVIDER, value: envelope }
+            - { name: LOCKBOX_KMS, value: transit }
+            - { name: LOCKBOX_IFRAME_ORIGIN, value: https://fields.tovli.ai }
+            - {
+                name: LOCKBOX_FRAME_ANCESTORS,
+                value: 'https://tovli.ai,https://www.tovli.ai,https://beelz.ai,https://www.beelz.ai',
+              }

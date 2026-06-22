@@ -8,8 +8,9 @@
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsup",
-    "dev": "tsx watch src/index.ts",
+    "dev": "LOG_PRETTY=true tsx watch src/index.ts",
     "start": "node dist/index.js",
+    "seed": "node dist/seed.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",

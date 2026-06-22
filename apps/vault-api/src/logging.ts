@@ -36,6 +36,6 @@ export function buildLoggerOptions(config: Config): FastifyServerOptions['logger
   return {
     level: config.LOG_LEVEL,
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
-    transport: config.NODE_ENV === 'development' ? { target: 'pino-pretty' } : undefined,
+    transport: config.LOG_PRETTY ? { target: 'pino-pretty' } : undefined,
   };
 }

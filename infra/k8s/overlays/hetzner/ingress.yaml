@@ -1,0 +1,35 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: lockbox-tls
+  namespace: lockbox
+spec:
+  secretName: lockbox-tls
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - vault.tovli.ai
+    - fields.tovli.ai
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: lockbox-https
+  namespace: lockbox
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`vault.tovli.ai`)
+      kind: Rule
+      services:
+        - name: vault-api
+          port: 8080
+    - match: Host(`fields.tovli.ai`)
+      kind: Rule
+      services:
+        - name: hosted-fields
+          port: 80
+  tls:
+    secretName: lockbox-tls
