@@ -38,8 +38,9 @@ spec:
           env:
             - { name: NODE_ENV, value: production }
             - { name: PORT, value: '8080' }
-            - { name: LOCKBOX_VAULT_PROVIDER, value: provider-backed }
-            - { name: LOCKBOX_IFRAME_ORIGIN, value: https://fields.lockbox.example }
+          # LOCKBOX_VAULT_PROVIDER / LOCKBOX_KMS are set per environment by the overlay.
+          # LOCKBOX_IFRAME_ORIGIN, LOCKBOX_FRAME_ANCESTORS, DATABASE_URL, REDIS_URL and the
+          # crypto secrets are operator-supplied in lockbox-secrets (consumer-agnostic).
           envFrom:
             - secretRef:
                 name: lockbox-secrets

@@ -22,7 +22,7 @@ RUN pnpm --filter @lockbox/types build && pnpm --filter @lockbox/hosted-fields b
 # allow the vault origin the fields POST to, and frame-ancestors only the embedding apps.
 RUN FRAME_ANCESTORS="$(printf '%s' "$VITE_ALLOWED_ORIGINS" | tr ',' ' ')" && \
     sed -e "s#https://api.lockbox.example#${VITE_VAULT_API_URL}#" \
-        -e "s#frame-ancestors https://tovli.ai https://beelz.ai#frame-ancestors ${FRAME_ANCESTORS}#" \
+        -e "s#frame-ancestors https://app.example#frame-ancestors ${FRAME_ANCESTORS}#" \
         apps/hosted-fields/nginx.conf > apps/hosted-fields/nginx.runtime.conf
 
 # nginxinc/nginx-unprivileged runs as a non-root user (uid 101) and listens on 8080.

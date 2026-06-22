@@ -1,16 +1,14 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Hetzner prod (AMD64). Envelope provider + Vault transit KMS, cert-manager TLS via Traefik
-# on vault/fields.tovli.ai. lockbox-secrets (DATABASE_URL, REDIS_URL, LOCKBOX_SESSION_SECRET,
-# LOCKBOX_TRANSIT_ADDR/TOKEN) is applied out-of-band by the deploy script. Images are pinned
-# to the build SHA via `kustomize edit set image`.
+# Prod (AMD64). Envelope provider + Vault transit KMS. Hostnames, origins, datastore URLs,
+# transit token and tenants are operator-supplied (scripts/values.prod.env); cert-manager TLS
+# + the IngressRoute are generated from those by scripts/deploy.sh. Images pinned to the SHA.
 #
 # CDE NetworkPolicies (infra/k8s/networkpolicy-cde.yaml) require a NetworkPolicy-enforcing CNI
 # (k3s ships flannel, which does not enforce). Add them once a CNI + topology labels are confirmed.
 resources:
   - ../../base
-  - ingress.yaml
 
 images:
   - name: lockbox/vault-api

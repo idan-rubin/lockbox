@@ -2,7 +2,7 @@ import { createBackends, ensureSeedTenants, type SeedTenant } from './backends.j
 import { loadConfig } from './config.js';
 
 // One-shot, idempotent tenant key provisioning. Run as a Job after deploy:
-//   LOCKBOX_SEED='[{"tenantId":"tovli","publicKey":"pk_...","secretKey":"sk_...","mode":"live"}]'
+//   LOCKBOX_SEED='[{"tenantId":"<uuid>","publicKey":"pk_...","secretKey":"sk_...","mode":"live"}]'
 // Each tenant's public + secret key pair is hashed and inserted if absent. Re-runnable.
 async function main(): Promise<void> {
   const raw = process.env.LOCKBOX_SEED;

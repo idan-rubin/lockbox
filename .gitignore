@@ -29,3 +29,6 @@ pnpm-debug.log*
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Operator deploy config (real values; templates are *.example)
+scripts/values.*.env

@@ -61,8 +61,7 @@ spec:
       ports:
         - { protocol: TCP, port: 8080 }
 ---
-# vault-api egress: Postgres + Redis + vault provider + transit KMS. On Hetzner these run
-# in-cluster (tovli ns); PLACEHOLDER selectors below — narrow to the real datastores.
+# vault-api egress: Postgres + Redis (the vault's own datastores) + transit KMS / vault provider.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -74,13 +73,18 @@ spec:
       app: vault-api
   policyTypes: [Egress]
   egress:
+    # Datastores in this namespace (vault-postgres / vault-redis). If they run elsewhere,
+    # replace with a namespaceSelector for their namespace.
     - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: tovli
+        - podSelector: {}
       ports:
         - { protocol: TCP, port: 5432 }
         - { protocol: TCP, port: 6379 }
+    # Transit KMS + (optional) compliant cloud vault provider over HTTPS.
+    # PLACEHOLDER: narrow to the real provider/KMS CIDR(s); never leave 0.0.0.0/0 in prod.
+    - to:
+        - ipBlock: { cidr: 10.0.0.0/8 }
+      ports:
         - { protocol: TCP, port: 8200 }
         - { protocol: TCP, port: 443 }
 ---

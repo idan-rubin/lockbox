@@ -1,21 +1,20 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Local docker-desktop (ARM). Envelope provider, in-cluster Postgres/Redis (tovli ns),
-# Traefik IngressRoute on *.tovli.local. No NetworkPolicies (the local CNI doesn't enforce
-# them and the datastores are in-cluster). lockbox-secrets is created out-of-band by the
-# deploy script. Images are pushed to mrrubin Docker Hub (docker-desktop k8s can't see the
-# local docker build store) and pinned to the build SHA via `kustomize edit set image`.
+# Local docker-desktop (ARM). Envelope provider + vault-owned Postgres/Redis. Hostnames,
+# origins, datastore URLs and tenants are operator-supplied (scripts/values.local.env);
+# the IngressRoute is generated from those by scripts/deploy.sh. Images pushed to a registry
+# (docker-desktop k8s can't see the local docker build store) and pinned to the build SHA.
 resources:
   - ../../base
-  - ingressroute.yaml
+  - datastores.yaml
 
 images:
-  - name: lockbox/hosted-fields
-    newName: mrrubin/lockbox-hosted-fields
-    newTag: local
   - name: lockbox/vault-api
     newName: mrrubin/lockbox-vault-api
+    newTag: local
+  - name: lockbox/hosted-fields
+    newName: mrrubin/lockbox-hosted-fields
     newTag: local
 
 replicas:

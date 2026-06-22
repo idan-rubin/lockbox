@@ -8,12 +8,9 @@ spec:
     spec:
       containers:
         - name: vault-api
-          # Local dev: AES-GCM envelope provider (no external vault), origins on *.tovli.local.
-          # development relaxes the prod-only guards (rediss:// TLS, non-local KMS) that don't
-          # apply to in-cluster plaintext Redis + the local KMS; the DB-backed deploy still
-          # requires LOCKBOX_SESSION_SECRET + LOCKBOX_KMS_SECRET.
+          # Local: AES-GCM envelope provider + local KMS. development relaxes the prod-only
+          # guards (rediss:// TLS, non-local KMS, https origins) that don't apply to an
+          # in-cluster plaintext datastore on *.local. Hostnames/origins come from the secret.
           env:
             - { name: NODE_ENV, value: development }
             - { name: LOCKBOX_VAULT_PROVIDER, value: envelope }
-            - { name: LOCKBOX_IFRAME_ORIGIN, value: https://fields.tovli.local }
-            - { name: LOCKBOX_FRAME_ANCESTORS, value: 'https://tovli.local,https://beelz.local' }
