@@ -83,7 +83,8 @@ docker push "$FIELDS_IMG"
 log "Applying $OVERLAY"
 ( cd "$OVERLAY" && kustomize edit set image "lockbox/vault-api=${VAULT_IMG}" "lockbox/hosted-fields=${FIELDS_IMG}" )
 kubectl apply -k "$OVERLAY"
-( cd "$OVERLAY" && kustomize edit set image "lockbox/vault-api=lockbox/vault-api:${ENV}" "lockbox/hosted-fields=lockbox/hosted-fields:${ENV}" )
+# Restore the committed overlay (the SHA pin is a transient deploy-time edit, not a repo change).
+git checkout -- "${OVERLAY}/kustomization.yaml" 2>/dev/null || true
 
 log "Applying ingress for $VAULT_HOST / $FIELDS_HOST"
 if [ "$ENV" = prod ]; then
