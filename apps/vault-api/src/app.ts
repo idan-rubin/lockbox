@@ -89,11 +89,16 @@ export async function buildApp(options: BuildAppOptions) {
     revealTokenTtlSeconds: config.LOCKBOX_REVEAL_TOKEN_TTL_SECONDS,
   });
 
-  const allowedOrigins = [
-    config.LOCKBOX_IFRAME_ORIGIN,
-    ...config.LOCKBOX_FRAME_ANCESTORS.split(',')
+  // Both LOCKBOX_IFRAME_ORIGIN and LOCKBOX_FRAME_ANCESTORS may be comma-separated, so a single
+  // shared vault can serve multiple per-product fields origins + embedding apps.
+  const splitOrigins = (value: string) =>
+    value
+      .split(',')
       .map((o) => o.trim())
-      .filter((o) => o.length > 0),
+      .filter((o) => o.length > 0);
+  const allowedOrigins = [
+    ...splitOrigins(config.LOCKBOX_IFRAME_ORIGIN),
+    ...splitOrigins(config.LOCKBOX_FRAME_ANCESTORS),
   ];
 
   await app.register(helmet);

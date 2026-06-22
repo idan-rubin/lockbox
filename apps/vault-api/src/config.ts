@@ -95,7 +95,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.REDIS_URL && !config.REDIS_URL.startsWith('rediss://')) {
       problems.push('REDIS_URL must use TLS (rediss://) in production');
     }
-    for (const o of [config.LOCKBOX_IFRAME_ORIGIN, ...origins(config.LOCKBOX_FRAME_ANCESTORS)]) {
+    for (const o of [
+      ...origins(config.LOCKBOX_IFRAME_ORIGIN),
+      ...origins(config.LOCKBOX_FRAME_ANCESTORS),
+    ]) {
       if (!isPublicHttpsOrigin(o)) {
         problems.push(`origin must be a non-localhost https URL in production: ${o}`);
       }

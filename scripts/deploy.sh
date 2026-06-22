@@ -41,7 +41,18 @@ TAG="$(git rev-parse --short HEAD)"
 VAULT_IMG="${REGISTRY}/lockbox-vault-api:${TAG}"
 FIELDS_IMG="${REGISTRY}/lockbox-hosted-fields:${TAG}"
 if [ "$ENV" = local ]; then PLATFORM=linux/arm64; else PLATFORM=linux/amd64; fi
-IFRAME_ORIGIN="https://${FIELDS_HOST}"
+
+# VAULT_HOST / FIELDS_HOST may be space-separated lists: one shared vault, many per-product
+# hostnames. Derive the Traefik match rules, cert SANs, the comma-joined iframe origins, and a
+# primary host (the canonical vault the hosted-fields bundle posts to; CORS allows every origin).
+join_or()        { local r=""; for h in $1;    do r="${r:+$r || }Host(\`$h\`)"; done; echo "$r"; }
+join_csv_https() { local r=""; for h in $1;    do r="${r:+$r,}https://$h";       done; echo "$r"; }
+join_dns()       { local r=""; for h in $1 $2; do r="${r:+$r, }\"$h\"";          done; echo "$r"; }
+PRIMARY_VAULT_HOST="$(set -- $VAULT_HOST; echo "$1")"
+VAULT_MATCH="$(join_or "$VAULT_HOST")"
+FIELDS_MATCH="$(join_or "$FIELDS_HOST")"
+CERT_DNS="$(join_dns "$VAULT_HOST" "$FIELDS_HOST")"
+IFRAME_ORIGIN="$(join_csv_https "$FIELDS_HOST")"
 
 log() { printf '\n\033[1;36m▶ %s\033[0m\n' "$*"; }
 
@@ -74,7 +85,7 @@ docker build --platform "$PLATFORM" -f apps/vault-api/Dockerfile -t "$VAULT_IMG"
 docker push "$VAULT_IMG"
 log "Building + pushing $FIELDS_IMG"
 docker build --platform "$PLATFORM" -f apps/hosted-fields/Dockerfile \
-  --build-arg VITE_VAULT_API_URL="https://${VAULT_HOST}" \
+  --build-arg VITE_VAULT_API_URL="https://${PRIMARY_VAULT_HOST}" \
   --build-arg VITE_ALLOWED_ORIGINS="$ALLOWED_ORIGINS" \
   -t "$FIELDS_IMG" .
 docker push "$FIELDS_IMG"
@@ -95,7 +106,7 @@ metadata: { name: lockbox-tls, namespace: $NS }
 spec:
   secretName: lockbox-tls
   issuerRef: { name: ${CLUSTER_ISSUER:-letsencrypt-prod}, kind: ClusterIssuer }
-  dnsNames: [ "$VAULT_HOST", "$FIELDS_HOST" ]
+  dnsNames: [ $CERT_DNS ]
 YAML
   TLS_BLOCK="tls: { secretName: lockbox-tls }"
 else
@@ -108,10 +119,10 @@ metadata: { name: lockbox-https, namespace: $NS }
 spec:
   entryPoints: [ websecure ]
   routes:
-    - match: Host(\`$VAULT_HOST\`)
+    - match: $VAULT_MATCH
       kind: Rule
       services: [ { name: vault-api, port: 8080 } ]
-    - match: Host(\`$FIELDS_HOST\`)
+    - match: $FIELDS_MATCH
       kind: Rule
       services: [ { name: hosted-fields, port: 80 } ]
   $TLS_BLOCK
