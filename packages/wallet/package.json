@@ -35,7 +35,7 @@
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
-    "zod": "^4.0.0"
+    "zod": "catalog:"
   },
   "peerDependencies": {
     "react": ">=18"
