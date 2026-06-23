@@ -222,7 +222,7 @@ metadata:
   namespace: lockbox
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/ssl-redirect: 'true'
 spec:
   ingressClassName: nginx
   tls:
@@ -236,16 +236,32 @@ spec:
     - host: vault.tovli.ai
       http:
         paths:
-          - { path: /, pathType: Prefix, backend: { service: { name: vault-api, port: { number: 8080 } } } }
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: vault-api, port: { number: 8080 } } },
+            }
     - host: vault.beelz.ai
       http:
         paths:
-          - { path: /, pathType: Prefix, backend: { service: { name: vault-api, port: { number: 8080 } } } }
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: vault-api, port: { number: 8080 } } },
+            }
     - host: fields.tovli.ai
       http:
         paths:
-          - { path: /, pathType: Prefix, backend: { service: { name: hosted-fields, port: { number: 80 } } } }
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: hosted-fields, port: { number: 80 } } },
+            }
     - host: fields.beelz.ai
       http:
         paths:
-          - { path: /, pathType: Prefix, backend: { service: { name: hosted-fields, port: { number: 80 } } } }
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: hosted-fields, port: { number: 80 } } },
+            }
