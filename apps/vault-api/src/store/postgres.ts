@@ -130,6 +130,25 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
+  async consumeMandate(
+    tenantId: string,
+    mandateId: string,
+    now: Date,
+  ): Promise<MandateRecord | null> {
+    const rows = await this.db
+      .update(mandates)
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(mandates.id, mandateId),
+          eq(mandates.tenantId, tenantId),
+          isNull(mandates.consumedAt),
+        ),
+      )
+      .returning();
+    return rows[0] ?? null;
+  }
+
   async insertRevealToken(token: RevealTokenRecord): Promise<void> {
     await this.db.insert(revealTokens).values(token);
   }

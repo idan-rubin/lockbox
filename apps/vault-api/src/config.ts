@@ -1,11 +1,13 @@
 import { z } from 'zod';
 
 const MAX_CVV_TTL_MINUTES = 60;
+const MIN_SECRET_LENGTH = 32;
 
 const DEV_SECRET_LITERALS = [
   'change-me',
   'dev-only-do-not-use-in-prod',
   'dev-session-secret-change-me',
+  'dev-session-secret-change-me-please',
   'local-dev-secret-change-me',
   'local-dev-session-secret-change-me',
   'local-dev',
@@ -48,6 +50,7 @@ const configSchema = z.object({
 
   LOCKBOX_IFRAME_ORIGIN: z.string().default('http://localhost:5173'),
   LOCKBOX_FRAME_ANCESTORS: z.string().default('http://localhost:3000'),
+  LOCKBOX_CORS_ORIGINS: z.string().optional(),
 
   LOCKBOX_MIGRATIONS_DIR: z.string().default('drizzle'),
 
@@ -98,6 +101,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     for (const o of [
       ...origins(config.LOCKBOX_IFRAME_ORIGIN),
       ...origins(config.LOCKBOX_FRAME_ANCESTORS),
+      ...(config.LOCKBOX_CORS_ORIGINS ? origins(config.LOCKBOX_CORS_ORIGINS) : []),
     ]) {
       if (!isPublicHttpsOrigin(o)) {
         problems.push(`origin must be a non-localhost https URL in production: ${o}`);
@@ -139,12 +143,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (isProd || persistent) {
     if (!config.LOCKBOX_SESSION_SECRET) {
       problems.push('LOCKBOX_SESSION_SECRET is required');
+    } else if (config.LOCKBOX_SESSION_SECRET.length < MIN_SECRET_LENGTH) {
+      problems.push(`LOCKBOX_SESSION_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
     }
     if (config.LOCKBOX_VAULT_PROVIDER === 'envelope' && config.LOCKBOX_KMS === 'local') {
       if (isProd) {
         problems.push('LOCKBOX_KMS must not be "local" (use a real KMS such as transit)');
       } else if (!config.LOCKBOX_KMS_SECRET) {
         problems.push('LOCKBOX_KMS_SECRET is required when persisting with the local KMS');
+      } else if (config.LOCKBOX_KMS_SECRET.length < MIN_SECRET_LENGTH) {
+        problems.push(`LOCKBOX_KMS_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
       }
     }
   }

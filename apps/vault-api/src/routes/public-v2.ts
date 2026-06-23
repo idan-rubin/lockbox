@@ -2,18 +2,22 @@ import {
   createMandateRequestSchema,
   createMandateResponseSchema,
   createSessionResponseSchema,
+  LockboxHeaders,
   paymentMethodsResponseSchema,
   requestRevealTokenRequestSchema,
   requestRevealTokenResponseSchema,
   revealCardDetailsResponseSchema,
 } from '@lockbox/types';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
 import { authenticate, authenticateBrowser, bearerToken, requireUserId } from '../auth/context.js';
 import type { RouteDeps } from './deps.js';
 
 const revealRateLimit = {
   config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
 } as const;
+
+const okResponse = z.object({ status: z.literal('ok') });
 
 /** The four byte-compatible v2 endpoints plus session minting. */
 export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
@@ -45,6 +49,24 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
           deps.clock(),
         );
         return { client_token: token, expires_at: expiresAt.toISOString() };
+      },
+    );
+
+    // Logout / revoke: deny-lists the presented session token's jti until it would expire.
+    app.post(
+      '/api/v2/session/revoke',
+      { schema: { response: { 200: okResponse } } },
+      async (req) => {
+        const raw = req.headers[LockboxHeaders.Session];
+        const token = Array.isArray(raw) ? raw[0] : raw;
+        if (token) {
+          const now = deps.clock();
+          const claims = deps.sessions.verify(token, now);
+          if (claims) {
+            await deps.revocations.revoke(claims.jti, claims.expiresAt, now);
+          }
+        }
+        return { status: 'ok' as const };
       },
     );
 
@@ -82,7 +104,13 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/v2/wallet/payment-methods',
       { schema: { response: { 200: paymentMethodsResponseSchema } } },
       async (req) => {
-        const auth = await authenticateBrowser(req, deps.store, deps.sessions, deps.clock());
+        const auth = await authenticateBrowser(
+          req,
+          deps.store,
+          deps.sessions,
+          deps.revocations,
+          deps.clock(),
+        );
         return deps.service.listPaymentMethods(auth.tenantId, auth.userId);
       },
     );

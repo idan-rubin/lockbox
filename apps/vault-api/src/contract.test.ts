@@ -316,4 +316,83 @@ describe('vault-api contract', () => {
     expect(unknown.statusCode).toBe(404);
     await built.app.close();
   });
+
+  it('makes a mandate single-use: a second reveal and re-mint are rejected', async () => {
+    const { app, mandateId } = await setupRevealableCard();
+    const tokenA = (await requestRevealToken(app, mandateId)).json<RequestRevealTokenResponse>()
+      .reveal_token;
+    const tokenB = (await requestRevealToken(app, mandateId)).json<RequestRevealTokenResponse>()
+      .reveal_token;
+    expect((await reveal(app, tokenA)).statusCode).toBe(200);
+    const second = await reveal(app, tokenB);
+    expect(second.statusCode).toBe(409);
+    expect(second.json<ApiError>().error.code).toBe('mandate_already_used');
+    const remint = await requestRevealToken(app, mandateId);
+    expect(remint.statusCode).toBe(409);
+    expect(remint.json<ApiError>().error.code).toBe('mandate_already_used');
+    await app.close();
+  });
+
+  it('burns the transient CVV after a successful reveal', async () => {
+    const { app, mandateId } = await setupRevealableCard();
+    const token = (await requestRevealToken(app, mandateId)).json<RequestRevealTokenResponse>()
+      .reveal_token;
+    expect((await reveal(app, token)).statusCode).toBe(200);
+    const list = (
+      await app.inject({ method: 'GET', url: '/api/v2/wallet/payment-methods', headers: skHeaders })
+    ).json<PaymentMethod[]>();
+    expect(list[0]?.isCvvValid).toBe(false);
+    await app.close();
+  });
+
+  it('marks reveal responses no-store', async () => {
+    const { app, mandateId } = await setupRevealableCard();
+    const token = (await requestRevealToken(app, mandateId)).json<RequestRevealTokenResponse>()
+      .reveal_token;
+    const res = await reveal(app, token);
+    expect(res.headers['cache-control']).toBe('no-store');
+    await app.close();
+  });
+
+  it('revokes a session token so it can no longer authorize browser ops', async () => {
+    const { app } = await buildTestApp();
+    const session = (
+      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+    ).json<CreateSessionResponse>();
+    const sessionHeaders = { 'x-lockbox-session': session.client_token };
+    expect((await tokenize(app, {}, sessionHeaders)).statusCode).toBe(200);
+    const revoked = await app.inject({
+      method: 'POST',
+      url: '/api/v2/session/revoke',
+      headers: sessionHeaders,
+    });
+    expect(revoked.statusCode).toBe(200);
+    expect((await tokenize(app, {}, sessionHeaders)).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('rejects an oversized x-user-id', async () => {
+    const { app } = await buildTestApp();
+    const res = await tokenize(app, {}, { 'x-api-key': SECRET_KEY, 'x-user-id': 'u'.repeat(129) });
+    expect(res.statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('rejects non-uuid path/body ids with 400', async () => {
+    const { app } = await buildTestApp();
+    const del = await app.inject({
+      method: 'DELETE',
+      url: '/api/iframe/cards/not-a-uuid',
+      headers: skHeaders,
+    });
+    expect(del.statusCode).toBe(400);
+    const tok = await app.inject({
+      method: 'POST',
+      url: '/api/v2/wallet/request_card_reveal_token',
+      headers: skHeaders,
+      payload: { mandate_id: 'not-a-uuid' },
+    });
+    expect(tok.statusCode).toBe(400);
+    await app.close();
+  });
 });

@@ -11,10 +11,14 @@ async function main(): Promise<void> {
     store: backends.store,
     cvv: backends.cvv,
     audit: backends.audit,
+    revocations: backends.revocations,
   });
 
+  const SHUTDOWN_TIMEOUT_MS = 10_000;
   const shutdown = (signal: string) => {
     app.log.info({ signal }, 'shutting_down');
+    // Force-exit if draining stalls so a hung pool can't keep decrypted secrets resident.
+    setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS).unref();
     void app
       .close()
       .then(() => backends.dispose())

@@ -36,6 +36,9 @@ export function buildLoggerOptions(config: Config): FastifyServerOptions['logger
   return {
     level: config.LOG_LEVEL,
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+    serializers: {
+      err: (err: Error) => ({ type: err.name, message: err.message, stack: err.stack ?? '' }),
+    },
     transport: config.LOG_PRETTY ? { target: 'pino-pretty' } : undefined,
   };
 }

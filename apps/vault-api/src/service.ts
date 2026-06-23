@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { FastifyBaseLogger } from 'fastify';
 import type {
   CreateMandateRequest,
   CreateMandateResponse,
@@ -36,6 +37,7 @@ export interface VaultServiceDeps {
   clock: Clock;
   cvvTtlMinutes: number;
   revealTokenTtlSeconds: number;
+  logger?: FastifyBaseLogger;
 }
 
 export class VaultService {
@@ -91,6 +93,9 @@ export class VaultService {
     const mandate = await this.deps.store.getMandate(tenantId, mandateId);
     if (!mandate || mandate.userId !== userId) {
       throw Errors.mandateNotFound();
+    }
+    if (mandate.consumedAt) {
+      throw Errors.mandateAlreadyUsed();
     }
     const card = mandate.cardId
       ? await this.deps.store.getCard(tenantId, userId, mandate.cardId)
@@ -161,6 +166,9 @@ export class VaultService {
       if (!mandate || mandate.userId !== record.userId) {
         throw Errors.revealTokenInvalid();
       }
+      if (mandate.consumedAt) {
+        throw Errors.mandateAlreadyUsed();
+      }
       const card = await this.deps.store.getCardByIdForTenant(record.tenantId, record.cardId);
       if (!card) {
         throw Errors.cardNotFound();
@@ -179,6 +187,10 @@ export class VaultService {
         vaultRef: session.vaultRef,
         aad: cvvAad(record.tenantId, card.id),
       });
+      const claimed = await this.deps.store.consumeMandate(record.tenantId, record.mandateId, now);
+      if (!claimed) {
+        throw Errors.mandateAlreadyUsed();
+      }
       response = {
         card_number: pan.value,
         card_exp: formatExpiry(card.expMonth, card.expYear),
@@ -190,6 +202,7 @@ export class VaultService {
         city: card.billingCity,
         state: card.billingState,
       };
+      await this.burnCvv(record.tenantId, card.id, session.vaultRef);
     } catch (err) {
       const reason =
         err instanceof Error ? ((err as { code?: string }).code ?? err.message) : 'error';
@@ -211,6 +224,19 @@ export class VaultService {
       at: now,
     });
     return response;
+  }
+
+  private async burnCvv(tenantId: string, cardId: string, vaultRef: string): Promise<void> {
+    try {
+      await this.deps.vault.delete({ tenantId, vaultRef });
+    } catch (err) {
+      this.deps.logger?.warn({ err }, 'cvv_vault_delete_failed');
+    }
+    try {
+      await this.deps.cvv.delete(cvvKey(tenantId, cardId));
+    } catch (err) {
+      this.deps.logger?.warn({ err }, 'cvv_session_delete_failed');
+    }
   }
 
   private safeAudit(record: RevealAuditRecord): Promise<void> {

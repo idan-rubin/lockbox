@@ -22,6 +22,13 @@
       "when": 1781914454157,
       "tag": "0002_security_review",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1781914454158,
+      "tag": "0003_mandate_consumed",
+      "breakpoints": true
     }
   ]
 }

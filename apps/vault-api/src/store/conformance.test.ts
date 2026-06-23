@@ -106,6 +106,14 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     expect(await store.consumeRevealToken(tok.tokenHash, 'owner', new Date())).not.toBeNull();
   });
 
+  it('makes a mandate single-use and tenant-scoped via consumeMandate', async () => {
+    const m = mandate(TENANT_A, 'user-1');
+    await store.insertMandate(m);
+    expect(await store.consumeMandate(TENANT_B, m.id, new Date())).toBeNull();
+    expect(await store.consumeMandate(TENANT_A, m.id, new Date())).not.toBeNull();
+    expect(await store.consumeMandate(TENANT_A, m.id, new Date())).toBeNull();
+  });
+
   it('lets only one concurrent reveal consume a single-use token', async () => {
     const c = card(TENANT_A, 'racer');
     await store.insertCard(c);

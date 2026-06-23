@@ -61,4 +61,21 @@ describe('loadConfig', () => {
       loadConfig({ NODE_ENV: 'development', DATABASE_URL: 'postgres://u:p@db:5432/lockbox' }),
     ).toThrow(/LOCKBOX_KMS_SECRET|LOCKBOX_SESSION_SECRET/);
   });
+
+  it('rejects a session secret shorter than 32 chars when persisting', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'development',
+        DATABASE_URL: 'postgres://u:p@db:5432/lockbox',
+        LOCKBOX_KMS_SECRET: 'k'.repeat(32),
+        LOCKBOX_SESSION_SECRET: 'too-short',
+      }),
+    ).toThrow(/at least 32/);
+  });
+
+  it('rejects a non-https CORS origin in production', () => {
+    expect(() => loadConfig({ ...prodBase, LOCKBOX_CORS_ORIGINS: 'http://evil.example' })).toThrow(
+      /origin/,
+    );
+  });
 });

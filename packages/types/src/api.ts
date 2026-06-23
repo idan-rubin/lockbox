@@ -64,7 +64,7 @@ export type CreateMandateResponse = z.infer<typeof createMandateResponseSchema>;
 
 // --- POST /api/v2/wallet/request_card_reveal_token ---
 export const requestRevealTokenRequestSchema = z.object({
-  mandate_id: z.string(),
+  mandate_id: z.string().uuid(),
 });
 export type RequestRevealTokenRequest = z.infer<typeof requestRevealTokenRequestSchema>;
 

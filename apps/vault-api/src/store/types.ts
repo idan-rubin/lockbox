@@ -45,6 +45,7 @@ export interface MandateRecord {
   mode: string;
   requestId: string;
   createdAt: Date;
+  consumedAt?: Date | null;
 }
 
 export interface RevealTokenRecord {
@@ -77,6 +78,7 @@ export interface Store {
 
   insertMandate(mandate: MandateRecord): Promise<void>;
   getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;
+  consumeMandate(tenantId: string, mandateId: string, now: Date): Promise<MandateRecord | null>;
 
   insertRevealToken(token: RevealTokenRecord): Promise<void>;
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null>;
