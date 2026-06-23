@@ -1,0 +1,267 @@
+# Shared lockbox vault — prod (tovli-prod cluster, 37.27.183.87). Serves both products.
+# Secrets live in the lockbox-secrets Secret (created out-of-band, never committed).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vault-postgres-data
+  namespace: lockbox
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-postgres
+  namespace: lockbox
+  labels: { app: vault-postgres }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: vault-postgres }
+  template:
+    metadata:
+      labels: { app: vault-postgres }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_USER, value: lockbox }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: lockbox-secrets, key: POSTGRES_PASSWORD } }
+            - { name: POSTGRES_DB, value: lockbox }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: vault-postgres-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-postgres
+  namespace: lockbox
+spec:
+  selector: { app: vault-postgres }
+  ports:
+    - { port: 5432, targetPort: 5432 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-redis
+  namespace: lockbox
+  labels: { app: vault-redis }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: vault-redis }
+  template:
+    metadata:
+      labels: { app: vault-redis }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-redis
+  namespace: lockbox
+spec:
+  selector: { app: vault-redis }
+  ports:
+    - { port: 6379, targetPort: 6379 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-api
+  namespace: lockbox
+  labels: { app: vault-api }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: vault-api }
+  template:
+    metadata:
+      labels: { app: vault-api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: vault-api
+          image: mrrubin/lockbox-vault-api:1085171
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - { name: PORT, value: '8080' }
+            - { name: NODE_ENV, value: development }
+            - { name: LOCKBOX_VAULT_PROVIDER, value: envelope }
+            - { name: LOCKBOX_KMS, value: local }
+          envFrom:
+            - secretRef: { name: lockbox-secrets }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-api
+  namespace: lockbox
+spec:
+  selector: { app: vault-api }
+  ports:
+    - { port: 8080, targetPort: 8080 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hosted-fields
+  namespace: lockbox
+  labels: { app: hosted-fields }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: hosted-fields }
+  template:
+    metadata:
+      labels: { app: hosted-fields }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: hosted-fields
+          image: mrrubin/lockbox-hosted-fields:1085171
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: nginx-cache, mountPath: /var/cache/nginx }
+            - { name: nginx-run, mountPath: /var/run }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: nginx-cache, emptyDir: {} }
+        - { name: nginx-run, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hosted-fields
+  namespace: lockbox
+spec:
+  selector: { app: hosted-fields }
+  ports:
+    - { port: 80, targetPort: 8080 }
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: rubin.idan@gmail.com
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            class: nginx
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lockbox
+  namespace: lockbox
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: 'true'
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - vault.tovli.ai
+        - fields.tovli.ai
+        - vault.beelz.ai
+        - fields.beelz.ai
+      secretName: lockbox-tls
+  rules:
+    - host: vault.tovli.ai
+      http:
+        paths:
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: vault-api, port: { number: 8080 } } },
+            }
+    - host: vault.beelz.ai
+      http:
+        paths:
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: vault-api, port: { number: 8080 } } },
+            }
+    - host: fields.tovli.ai
+      http:
+        paths:
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: hosted-fields, port: { number: 80 } } },
+            }
+    - host: fields.beelz.ai
+      http:
+        paths:
+          - {
+              path: /,
+              pathType: Prefix,
+              backend: { service: { name: hosted-fields, port: { number: 80 } } },
+            }
