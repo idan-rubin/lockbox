@@ -80,6 +80,8 @@ export class EnvelopeVaultProvider implements VaultProvider {
     if (bundle.v !== VERSION) throw new Error(`Unsupported vault bundle version ${bundle.v}`);
     if (bundle.k !== this.kms.keyId) throw new Error('Vault bundle was wrapped by a different key');
     const dek = await this.kms.unwrap(Buffer.from(bundle.w, 'base64'));
+    // AES-256 needs a 32-byte key; fail clearly instead of an opaque OpenSSL error.
+    if (dek.length !== 32) throw new Error('Unwrapped DEK has an unexpected length');
     const decipher = createDecipheriv('aes-256-gcm', dek, Buffer.from(bundle.i, 'base64'));
     decipher.setAAD(Buffer.from(input.aad, 'utf8'));
     decipher.setAuthTag(Buffer.from(bundle.t, 'base64'));

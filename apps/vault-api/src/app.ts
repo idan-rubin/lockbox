@@ -13,6 +13,10 @@ import {
 } from 'fastify-type-provider-zod';
 import { type AuditStore, InMemoryAuditStore, LoggingAuditStore } from './audit/store.js';
 import { hashSecret } from './auth/keys.js';
+import {
+  InMemorySessionRevocationStore,
+  type SessionRevocationStore,
+} from './auth/session-revocation.js';
 import { SessionSigner } from './auth/session.js';
 import { type Clock, systemClock } from './clock.js';
 import type { Config } from './config.js';
@@ -32,6 +36,7 @@ export interface BuildAppOptions {
   store?: Store;
   cvv?: CvvStore;
   audit?: AuditStore;
+  revocations?: SessionRevocationStore;
   clock?: Clock;
 }
 
@@ -70,10 +75,12 @@ export async function buildApp(options: BuildAppOptions) {
   const sessions = new SessionSigner(
     config.LOCKBOX_SESSION_SECRET ?? randomBytes(32).toString('hex'),
   );
+  const revocations = options.revocations ?? new InMemorySessionRevocationStore();
 
   const app = Fastify({
     logger: buildLoggerOptions(config),
     trustProxy: parseTrustProxy(config.LOCKBOX_TRUST_PROXY),
+    bodyLimit: 65536,
   }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -87,6 +94,7 @@ export async function buildApp(options: BuildAppOptions) {
     clock,
     cvvTtlMinutes: config.LOCKBOX_CVV_TTL_MINUTES,
     revealTokenTtlSeconds: config.LOCKBOX_REVEAL_TOKEN_TTL_SECONDS,
+    logger: app.log,
   });
 
   // Both LOCKBOX_IFRAME_ORIGIN and LOCKBOX_FRAME_ANCESTORS may be comma-separated, so a single
@@ -96,14 +104,21 @@ export async function buildApp(options: BuildAppOptions) {
       .split(',')
       .map((o) => o.trim())
       .filter((o) => o.length > 0);
-  const allowedOrigins = [
-    ...splitOrigins(config.LOCKBOX_IFRAME_ORIGIN),
-    ...splitOrigins(config.LOCKBOX_FRAME_ANCESTORS),
-  ];
+  const corsOrigins = config.LOCKBOX_CORS_ORIGINS
+    ? splitOrigins(config.LOCKBOX_CORS_ORIGINS)
+    : [
+        ...splitOrigins(config.LOCKBOX_IFRAME_ORIGIN),
+        ...splitOrigins(config.LOCKBOX_FRAME_ANCESTORS),
+      ];
 
   await app.register(helmet);
-  await app.register(cors, { origin: allowedOrigins });
+  await app.register(cors, { origin: corsOrigins });
   await app.register(rateLimit, { max: 100, timeWindow: '1 minute', keyGenerator: rateLimitKey });
+
+  app.addHook('onSend', (_req, reply, payload, done) => {
+    reply.header('cache-control', 'no-store');
+    done(null, payload);
+  });
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) {
@@ -124,6 +139,7 @@ export async function buildApp(options: BuildAppOptions) {
     service,
     store,
     sessions,
+    revocations,
     clock,
     sessionTtlSeconds: config.LOCKBOX_SESSION_TTL_SECONDS,
   };
@@ -133,5 +149,5 @@ export async function buildApp(options: BuildAppOptions) {
   await app.register(iframeRoutes(routeDeps));
 
   await app.ready();
-  return { app, store, service, vault, sessions, audit };
+  return { app, store, service, vault, sessions, revocations, audit };
 }

@@ -50,6 +50,15 @@ describe('ProviderBackedVault', () => {
 
   it('throws on a non-ok reveal', async () => {
     mockFetch({}, false, 500);
-    await expect(vault.reveal({ tenantId: 't', vaultRef: 'ref-123' })).rejects.toThrow();
+    await expect(
+      vault.reveal({ tenantId: 't', vaultRef: 'ref-123', aad: 't:c:pan' }),
+    ).rejects.toThrow();
+  });
+
+  it('requires AAD on store and reveal', async () => {
+    mockFetch({ id: 'ref-123' });
+    await expect(
+      vault.store({ tenantId: 't', classification: 'pan', value: '4242424242424242' }),
+    ).rejects.toThrow(/AAD/);
   });
 });

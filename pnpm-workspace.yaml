@@ -8,5 +8,6 @@ catalog:
   typescript: ^5.9.3
   tsup: ^8.3.5
   vitest: ^4.1.9
+  '@vitest/coverage-v8': ^4.1.9
   zod: ^4.4.3
   '@types/node': ^26.0.0

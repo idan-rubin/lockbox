@@ -29,6 +29,7 @@ export class ProviderBackedVault implements VaultProvider {
   }
 
   async store(input: StoreInput): Promise<{ vaultRef: string }> {
+    if (!input.aad) throw new Error('AAD is required for provider-backed storage');
     const res = await fetch(`${this.options.baseUrl}/v1/secrets`, {
       method: 'POST',
       headers: this.headers(),
@@ -46,6 +47,7 @@ export class ProviderBackedVault implements VaultProvider {
   }
 
   async reveal(input: RevealInput): Promise<{ value: string }> {
+    if (!input.aad) throw new Error('AAD is required for provider-backed reveal');
     const res = await fetch(
       `${this.options.baseUrl}/v1/secrets/${encodeURIComponent(input.vaultRef)}/reveal`,
       {

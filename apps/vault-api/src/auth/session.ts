@@ -5,6 +5,8 @@ export interface SessionClaims {
   userId: string;
   jti: string;
   issuedAt: number;
+  /** Absolute expiry; used to bound a revocation entry to the token's remaining lifetime. */
+  expiresAt: Date;
 }
 
 /**
@@ -60,6 +62,7 @@ export class SessionSigner {
       userId: claims.u,
       jti: typeof claims.j === 'string' ? claims.j : '',
       issuedAt: typeof claims.i === 'number' ? claims.i : 0,
+      expiresAt: new Date(claims.e * 1000),
     };
   }
 

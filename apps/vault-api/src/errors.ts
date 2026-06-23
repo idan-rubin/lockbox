@@ -17,6 +17,8 @@ export const Errors = {
     new AppError(LockboxErrorCode.CvvExpired, 400, 'CVV expired. Please re-enter CVV.'),
   cardNotFound: () => new AppError(LockboxErrorCode.CardNotFound, 404, 'Card not found.'),
   mandateNotFound: () => new AppError(LockboxErrorCode.MandateNotFound, 404, 'Mandate not found.'),
+  mandateAlreadyUsed: () =>
+    new AppError(LockboxErrorCode.MandateAlreadyUsed, 409, 'Mandate has already been used.'),
   revealTokenInvalid: () =>
     new AppError(LockboxErrorCode.RevealTokenInvalid, 401, 'Invalid reveal token.'),
   revealTokenExpired: () =>

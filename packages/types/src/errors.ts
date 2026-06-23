@@ -10,6 +10,7 @@ export const LockboxErrorCode = {
   CvvExpired: 'cvv_expired',
   CardNotFound: 'card_not_found',
   MandateNotFound: 'mandate_not_found',
+  MandateAlreadyUsed: 'mandate_already_used',
   RevealTokenInvalid: 'reveal_token_invalid',
   RevealTokenExpired: 'reveal_token_expired',
   RevealTokenConsumed: 'reveal_token_consumed',

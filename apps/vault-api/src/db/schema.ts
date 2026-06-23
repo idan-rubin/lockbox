@@ -84,6 +84,8 @@ export const mandates = pgTable('mandates', {
   mode: text('mode').notNull(),
   requestId: uuid('request_id').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** Set when a reveal succeeds against this mandate; a mandate authorizes at most one reveal. */
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
 });
 
 /** Single-use card-reveal tokens. Stored hashed; bound to (tenant, user, mandate, card). */

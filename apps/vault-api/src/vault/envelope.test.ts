@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LocalKms } from '../crypto/kms.js';
+import { type Kms, LocalKms } from '../crypto/kms.js';
 import { EnvelopeVaultProvider } from './envelope.js';
 
 const vault = new EnvelopeVaultProvider(new LocalKms('test', 'test-secret'));
@@ -51,5 +51,21 @@ describe('EnvelopeVaultProvider', () => {
     await expect(
       vault.store({ tenantId: 't', classification: 'pan', value: 'secret' }),
     ).rejects.toThrow();
+  });
+
+  it('rejects a DEK of the wrong length on reveal', async () => {
+    const badKms: Kms = {
+      keyId: 'test',
+      wrap: (plaintext) => Promise.resolve(plaintext),
+      unwrap: () => Promise.resolve(Buffer.alloc(16)),
+    };
+    const v = new EnvelopeVaultProvider(badKms);
+    const { vaultRef } = await v.store({
+      tenantId: 't',
+      classification: 'pan',
+      value: 'x',
+      aad: 't:c:pan',
+    });
+    await expect(v.reveal({ tenantId: 't', vaultRef, aad: 't:c:pan' })).rejects.toThrow(/length/i);
   });
 });

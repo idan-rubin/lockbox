@@ -91,6 +91,15 @@ export class InMemoryStore implements Store {
     return Promise.resolve({ ...mandate });
   }
 
+  consumeMandate(tenantId: string, mandateId: string, now: Date): Promise<MandateRecord | null> {
+    const mandate = this.mandates.get(mandateId);
+    if (!mandate || mandate.tenantId !== tenantId || mandate.consumedAt) {
+      return Promise.resolve(null);
+    }
+    mandate.consumedAt = now;
+    return Promise.resolve({ ...mandate });
+  }
+
   insertRevealToken(token: RevealTokenRecord): Promise<void> {
     this.revealTokens.set(token.tokenHash, { ...token });
     return Promise.resolve();
