@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-api
+  namespace: lockbox
+spec:
+  template:
+    spec:
+      containers:
+        - name: vault-api
+          # Prod: envelope provider with the KEK held in a Vault transit engine (the key never
+          # leaves Vault). To move PAN storage into the unnamed compliant cloud vault instead,
+          # set LOCKBOX_VAULT_PROVIDER=provider-backed and supply LOCKBOX_VAULT_URL/TOKEN in the
+          # secret. Hostnames/origins are operator-supplied via lockbox-secrets.
+          env:
+            - { name: LOCKBOX_VAULT_PROVIDER, value: envelope }
+            - { name: LOCKBOX_KMS, value: transit }

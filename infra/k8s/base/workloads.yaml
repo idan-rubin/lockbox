@@ -1,0 +1,147 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lockbox
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-api
+  namespace: lockbox
+  labels:
+    app: vault-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vault-api
+  template:
+    metadata:
+      labels:
+        app: vault-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        # The node:24-slim "node" user is uid/gid 1000; pin it numerically so the kubelet
+        # can verify non-root (it cannot verify the image's non-numeric USER otherwise).
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vault-api
+          # CI sets the SHA-pinned tag via a kustomize overlay (never :latest).
+          image: lockbox/vault-api:0.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: PORT, value: '8080' }
+          # LOCKBOX_VAULT_PROVIDER / LOCKBOX_KMS are set per environment by the overlay.
+          # LOCKBOX_IFRAME_ORIGIN, LOCKBOX_FRAME_ANCESTORS, DATABASE_URL, REDIS_URL and the
+          # crypto secrets are operator-supplied in lockbox-secrets (consumer-agnostic).
+          envFrom:
+            - secretRef:
+                name: lockbox-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-api
+  namespace: lockbox
+spec:
+  selector:
+    app: vault-api
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hosted-fields
+  namespace: lockbox
+  labels:
+    app: hosted-fields
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hosted-fields
+  template:
+    metadata:
+      labels:
+        app: hosted-fields
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hosted-fields
+          image: lockbox/hosted-fields:0.0.0
+          imagePullPolicy: IfNotPresent
+          # nginx-unprivileged (non-root, uid 101) serves on 8080.
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # nginx-unprivileged needs writable temp/cache/run paths; with a
+          # read-only root filesystem these must be emptyDir volumes.
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: nginx-cache, mountPath: /var/cache/nginx }
+            - { name: nginx-run, mountPath: /var/run }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: nginx-cache, emptyDir: {} }
+        - { name: nginx-run, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hosted-fields
+  namespace: lockbox
+spec:
+  selector:
+    app: hosted-fields
+  ports:
+    - port: 80
+      targetPort: 8080

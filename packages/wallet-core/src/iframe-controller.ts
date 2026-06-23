@@ -138,6 +138,9 @@ export class IframeController {
       case 'lockbox_iframe_ready':
         void this.sendInit();
         break;
+      case 'lockbox_iframe_resize':
+        if (this.iframe) this.iframe.style.height = `${message.payload.height}px`;
+        break;
       case 'lockbox_iframe_status':
         this.statusListener?.(message.payload);
         break;

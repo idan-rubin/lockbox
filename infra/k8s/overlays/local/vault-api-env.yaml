@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-api
+  namespace: lockbox
+spec:
+  template:
+    spec:
+      containers:
+        - name: vault-api
+          # Local: AES-GCM envelope provider + local KMS. development relaxes the prod-only
+          # guards (rediss:// TLS, non-local KMS, https origins) that don't apply to an
+          # in-cluster plaintext datastore on *.local. Hostnames/origins come from the secret.
+          env:
+            - { name: NODE_ENV, value: development }
+            - { name: LOCKBOX_VAULT_PROVIDER, value: envelope }

@@ -73,13 +73,29 @@ export async function seedApiKeys(store: Store, config: Config): Promise<void> {
   await ensureKey(store, LOCKBOX_SEED_TENANT_ID, 'secret', LOCKBOX_SEED_SECRET_KEY);
 }
 
+export interface SeedTenant {
+  tenantId: string;
+  publicKey: string;
+  secretKey: string;
+  mode?: string;
+}
+
+/** Idempotently ensure each tenant's public+secret key pair exists. Safe to re-run. */
+export async function ensureSeedTenants(store: Store, seeds: SeedTenant[]): Promise<void> {
+  for (const seed of seeds) {
+    await ensureKey(store, seed.tenantId, 'public', seed.publicKey, seed.mode ?? 'test');
+    await ensureKey(store, seed.tenantId, 'secret', seed.secretKey, seed.mode ?? 'test');
+  }
+}
+
 async function ensureKey(
   store: Store,
   tenantId: string,
   kind: 'public' | 'secret',
   rawKey: string,
+  mode = 'test',
 ): Promise<void> {
   const keyHash = hashSecret(rawKey);
   if (await store.findApiKeyByHash(keyHash)) return;
-  await store.insertApiKey({ id: randomUUID(), tenantId, kind, keyHash, mode: 'test' });
+  await store.insertApiKey({ id: randomUUID(), tenantId, kind, keyHash, mode });
 }

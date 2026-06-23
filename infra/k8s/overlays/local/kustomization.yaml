@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Local docker-desktop (ARM). Envelope provider + vault-owned Postgres/Redis. Hostnames,
+# origins, datastore URLs and tenants are operator-supplied (scripts/values.local.env);
+# the IngressRoute is generated from those by scripts/deploy.sh. Images pushed to a registry
+# (docker-desktop k8s can't see the local docker build store) and pinned to the build SHA.
+resources:
+  - ../../base
+  - datastores.yaml
+
+images:
+  - name: lockbox/vault-api
+    newName: mrrubin/lockbox-vault-api
+    newTag: local
+  - name: lockbox/hosted-fields
+    newName: mrrubin/lockbox-hosted-fields
+    newTag: local
+
+replicas:
+  - count: 1
+    name: vault-api
+  - count: 1
+    name: hosted-fields
+
+patches:
+  - path: vault-api-env.yaml

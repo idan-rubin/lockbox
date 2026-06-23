@@ -16,6 +16,13 @@ const configSchema = z.object({
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(8080),
   LOG_LEVEL: z.string().default('info'),
+  // Pretty (pino-pretty) logs are a local-dev nicety; pino-pretty is a devDependency and is
+  // absent from the production image. Deployed environments always emit JSON. Off by default;
+  // `pnpm dev` opts in. Never couple this to NODE_ENV (the prod image lacks the transport).
+  LOG_PRETTY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   LOCKBOX_TRUST_PROXY: z.string().optional(),
 
   DATABASE_URL: z.string().optional(),
@@ -88,7 +95,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.REDIS_URL && !config.REDIS_URL.startsWith('rediss://')) {
       problems.push('REDIS_URL must use TLS (rediss://) in production');
     }
-    for (const o of [config.LOCKBOX_IFRAME_ORIGIN, ...origins(config.LOCKBOX_FRAME_ANCESTORS)]) {
+    for (const o of [
+      ...origins(config.LOCKBOX_IFRAME_ORIGIN),
+      ...origins(config.LOCKBOX_FRAME_ANCESTORS),
+    ]) {
       if (!isPublicHttpsOrigin(o)) {
         problems.push(`origin must be a non-localhost https URL in production: ${o}`);
       }

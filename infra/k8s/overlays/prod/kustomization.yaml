@@ -1,0 +1,22 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Prod (AMD64). Envelope provider + Vault transit KMS. Hostnames, origins, datastore URLs,
+# transit token and tenants are operator-supplied (scripts/values.prod.env); cert-manager TLS
+# + the IngressRoute are generated from those by scripts/deploy.sh. Images pinned to the SHA.
+#
+# CDE NetworkPolicies (infra/k8s/networkpolicy-cde.yaml) require a NetworkPolicy-enforcing CNI
+# (k3s ships flannel, which does not enforce). Add them once a CNI + topology labels are confirmed.
+resources:
+  - ../../base
+
+images:
+  - name: lockbox/vault-api
+    newName: mrrubin/lockbox-vault-api
+    newTag: prod
+  - name: lockbox/hosted-fields
+    newName: mrrubin/lockbox-hosted-fields
+    newTag: prod
+
+patches:
+  - path: vault-api-env.yaml

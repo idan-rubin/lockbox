@@ -18,8 +18,15 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @lockbox/types build && pnpm --filter @lockbox/hosted-fields build
 
+# Bake the per-environment CSP into nginx.conf from the same build args: connect-src must
+# allow the vault origin the fields POST to, and frame-ancestors only the embedding apps.
+RUN FRAME_ANCESTORS="$(printf '%s' "$VITE_ALLOWED_ORIGINS" | tr ',' ' ')" && \
+    sed -e "s#https://api.lockbox.example#${VITE_VAULT_API_URL}#" \
+        -e "s#frame-ancestors https://app.example#frame-ancestors ${FRAME_ANCESTORS}#" \
+        apps/hosted-fields/nginx.conf > apps/hosted-fields/nginx.runtime.conf
+
 # nginxinc/nginx-unprivileged runs as a non-root user (uid 101) and listens on 8080.
 FROM nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0 AS runtime
 COPY --from=build /repo/apps/hosted-fields/dist /usr/share/nginx/html
-COPY apps/hosted-fields/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /repo/apps/hosted-fields/nginx.runtime.conf /etc/nginx/conf.d/default.conf
 EXPOSE 8080

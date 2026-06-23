@@ -1,0 +1,77 @@
+# Vault-owned Postgres + Redis for LOCAL only (ephemeral). Keeps the platform self-contained
+# and agnostic — it does not borrow a consumer's datastores. Prod points DATABASE_URL/REDIS_URL
+# at managed/segmented datastores via scripts/values.prod.env.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-postgres
+  namespace: lockbox
+  labels: { app: vault-postgres }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: vault-postgres }
+  template:
+    metadata:
+      labels: { app: vault-postgres }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_USER, value: lockbox }
+            - { name: POSTGRES_PASSWORD, value: lockbox }
+            - { name: POSTGRES_DB, value: lockbox }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-postgres
+  namespace: lockbox
+spec:
+  selector: { app: vault-postgres }
+  ports:
+    - { port: 5432, targetPort: 5432 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-redis
+  namespace: lockbox
+  labels: { app: vault-redis }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: vault-redis }
+  template:
+    metadata:
+      labels: { app: vault-redis }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-redis
+  namespace: lockbox
+spec:
+  selector: { app: vault-redis }
+  ports:
+    - { port: 6379, targetPort: 6379 }

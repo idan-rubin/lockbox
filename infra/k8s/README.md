@@ -11,7 +11,7 @@ Built from the repo root:
 docker build -f apps/vault-api/Dockerfile -t lockbox/vault-api .
 docker build -f apps/hosted-fields/Dockerfile \
   --build-arg VITE_VAULT_API_URL=https://api.lockbox.example \
-  --build-arg VITE_ALLOWED_ORIGINS=https://tovli.ai,https://beelz.ai \
+  --build-arg VITE_ALLOWED_ORIGINS=https://app.example \
   -t lockbox/hosted-fields .
 ```
 
