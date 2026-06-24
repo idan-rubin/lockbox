@@ -21,8 +21,13 @@ set -euo pipefail
 
 ENV="${1:-}"
 case "$ENV" in
-  local|prod) ;;
-  *) echo "usage: $0 <local|prod>" >&2; exit 1 ;;
+  local) ;;
+  prod)
+    echo "Prod runs on the shared-prod cluster (local KMS + in-cluster datastores)." >&2
+    echo "Deploy it with ./scripts/deploy-prod.sh — this path assumes transit KMS and" >&2
+    echo "would re-key the vault, making stored PANs/CVVs unrecoverable." >&2
+    exit 1 ;;
+  *) echo "usage: $0 local      (prod: ./scripts/deploy-prod.sh)" >&2; exit 1 ;;
 esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

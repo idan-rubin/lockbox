@@ -1,0 +1,71 @@
+# Deploy the shared lockbox vault-api to the shared-prod cluster.
+#
+# One shared vault serves every tenant (tovli + beelz) behind a single deployment, so one run
+# updates both. Manual-trigger only, gated by the `production` environment (add required
+# reviewers in Settings → Environments) so it never fires unattended on a card vault.
+#
+# Required repo secrets:
+#   REGISTRY_USERNAME / REGISTRY_TOKEN   push access to the image registry
+#   SHARED_PROD_KUBECONFIG               base64 of ~/.kube/shared-prod-kubeconfig
+# Optional repo variable:
+#   REGISTRY                             image namespace (default: mrrubin)
+name: Deploy prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref (branch/tag/SHA) to deploy
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: deploy-prod
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Resolve image tag
+        id: meta
+        env:
+          REGISTRY: ${{ vars.REGISTRY }}
+        run: echo "image=${REGISTRY:-mrrubin}/lockbox-vault-api:$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build + push vault-api (native amd64)
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login -u "$REGISTRY_USERNAME" --password-stdin
+          docker build --platform linux/amd64 -f apps/vault-api/Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Configure kubectl
+        env:
+          KUBECONFIG_B64: ${{ secrets.SHARED_PROD_KUBECONFIG }}
+        run: |
+          mkdir -p "$HOME/.kube"
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+
+      - name: Roll out + wait
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          kubectl -n lockbox set image deployment/vault-api vault-api="$IMAGE"
+          kubectl -n lockbox rollout status deployment/vault-api --timeout=240s
+
+      - name: Smoke test
+        run: |
+          curl -fsS -m 15 https://vault.tovli.ai/readyz && echo
+          code="$(curl -fsS -m 15 -o /dev/null -w '%{http_code}' -X POST https://vault.tovli.ai/api/v2/session/revoke)"
+          case "$code" in 200 | 401) echo "live ($code)" ;; *) echo "unexpected: $code" ; exit 1 ;; esac
