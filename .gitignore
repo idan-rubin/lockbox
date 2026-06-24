@@ -32,3 +32,6 @@ pnpm-debug.log*
 
 # Operator deploy config (real values; templates are *.example)
 scripts/values.*.env
+
+# Local-only operator tooling (not part of the consumer-agnostic platform)
+scripts/internal/
