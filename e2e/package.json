@@ -19,6 +19,6 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "catalog:",
-    "vite": "^7.3.5"
+    "vite": "^7.3.7"
   }
 }
