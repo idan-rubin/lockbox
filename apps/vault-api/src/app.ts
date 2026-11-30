@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { apiError, LockboxErrorCode, LockboxHeaders } from '@lockbox/types';
+import { apiError, LockboxErrorCode } from '@lockbox/types';
 import Fastify, { type FastifyRequest } from 'fastify';
 import {
   hasZodFastifySchemaValidationErrors,
@@ -12,7 +12,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { type AuditStore, InMemoryAuditStore, LoggingAuditStore } from './audit/store.js';
-import { hashSecret } from './auth/keys.js';
+import { authenticate, authenticateBrowser } from './auth/context.js';
 import {
   InMemorySessionRevocationStore,
   type SessionRevocationStore,
@@ -21,7 +21,7 @@ import { SessionSigner } from './auth/session.js';
 import { type Clock, systemClock } from './clock.js';
 import type { Config } from './config.js';
 import { type CvvStore, InMemoryCvvStore } from './cvv/store.js';
-import { AppError } from './errors.js';
+import { AppError, Errors } from './errors.js';
 import { buildLoggerOptions } from './logging.js';
 import { healthRoutes } from './routes/health.js';
 import { iframeRoutes } from './routes/iframe.js';
@@ -40,19 +40,34 @@ export interface BuildAppOptions {
   clock?: Clock;
 }
 
-function header(req: FastifyRequest, name: string): string | undefined {
-  const v = req.headers[name];
-  return Array.isArray(v) ? v[0] : v;
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    rateLimitAuth?: 'server' | 'browser';
+  }
 }
 
-function rateLimitKey(req: FastifyRequest): string {
-  const apiKey = header(req, LockboxHeaders.ApiKey);
-  if (apiKey) return `k:${hashSecret(apiKey)}`;
-  const session = header(req, LockboxHeaders.Session);
-  if (session) return `s:${hashSecret(session)}`;
-  // Bearer (reveal) and anonymous traffic: key by client IP. Never key on x-user-id here — it is
-  // attacker-controlled on the reveal route, so rotating it would mint unlimited buckets.
-  return req.ip;
+async function rateLimitKey(
+  req: FastifyRequest,
+  store: Store,
+  sessions: SessionSigner,
+  revocations: SessionRevocationStore,
+  clock: Clock,
+): Promise<string> {
+  const mode = req.routeOptions.config.rateLimitAuth;
+  if (!mode) return req.ip;
+
+  try {
+    const auth =
+      mode === 'server'
+        ? await authenticate(req, store)
+        : await authenticateBrowser(req, store, sessions, revocations, clock());
+    return auth.credential === 'api-key'
+      ? `tenant:${auth.tenantId}`
+      : `user:${JSON.stringify([auth.tenantId, auth.userId])}`;
+  } catch (err) {
+    if (err instanceof AppError && err.statusCode === 401) return req.ip;
+    throw err;
+  }
 }
 
 function parseTrustProxy(value: string | undefined): boolean | string[] {
@@ -113,7 +128,29 @@ export async function buildApp(options: BuildAppOptions) {
 
   await app.register(helmet);
   await app.register(cors, { origin: corsOrigins });
-  await app.register(rateLimit, { max: 100, timeWindow: '1 minute', keyGenerator: rateLimitKey });
+  await app.register(rateLimit, {
+    max: 100,
+    timeWindow: '1 minute',
+    // Resolve credentials after body parsing, immediately before the route handler.
+    hook: 'preHandler',
+    keyGenerator: (req) => rateLimitKey(req, store, sessions, revocations, clock),
+    errorResponseBuilder: () => Errors.rateLimited(),
+  });
+
+  // Bound work before body parsing and credential lookups. This ceiling allows a shared
+  // ingress to serve 60 tenants at the default quota of 100 requests/minute apiece.
+  const limitCredentialChecks = app.createRateLimit({ max: 6_000, keyGenerator: (req) => req.ip });
+  const limitPublicRequests = app.createRateLimit({ max: 100, keyGenerator: (req) => req.ip });
+  app.addHook('onRequest', async (req, reply) => {
+    const earlyLimit = req.routeOptions.config.rateLimitAuth
+      ? limitCredentialChecks
+      : limitPublicRequests;
+    const limit = await earlyLimit(req);
+    if (!limit.isAllowed && limit.isExceeded) {
+      reply.header('retry-after', limit.ttlInSeconds);
+      throw Errors.rateLimited();
+    }
+  });
 
   app.addHook('onSend', (_req, reply, payload, done) => {
     reply.header('cache-control', 'no-store');

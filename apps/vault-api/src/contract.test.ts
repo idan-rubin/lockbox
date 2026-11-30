@@ -354,6 +354,89 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
+  it('keeps logout idempotent without revoking an unrelated session', async () => {
+    const { app } = await buildTestApp();
+    const session = (
+      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+    ).json<CreateSessionResponse>();
+    for (const headers of [{}, { 'x-lockbox-session': 'expired-client-token' }]) {
+      const response = await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ status: 'ok' });
+    }
+    expect(
+      (await tokenize(app, {}, { 'x-lockbox-session': session.client_token })).statusCode,
+    ).toBe(200);
+    await app.close();
+  });
+
+  it('charges a reveal read to the same client IP with or without the host API key', async () => {
+    const { app, mandateId } = await setupRevealableCard();
+    const { reveal_token } = (
+      await requestRevealToken(app, mandateId)
+    ).json<RequestRevealTokenResponse>();
+    const first = await app.inject({
+      method: 'GET',
+      url: '/api/v2/wallet/reveal_card_details',
+      headers: { ...skHeaders, authorization: `Bearer ${reveal_token}` },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.headers['x-ratelimit-remaining']).toBe('9');
+    const repeated = await reveal(app, reveal_token);
+    expect(repeated.statusCode).toBe(401);
+    expect(repeated.headers['x-ratelimit-remaining']).toBe('8');
+    for (let i = 0; i < 8; i++) await reveal(app, reveal_token);
+    const limited = await reveal(app, reveal_token);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json<ApiError>().error.code).toBe('rate_limited');
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    await app.close();
+  });
+
+  it('keeps separate browser-user limits and carries the budget across session renewal', async () => {
+    const { app } = await buildTestApp();
+    for (const [userId, remaining] of [
+      ['alice', '99'],
+      ['bob', '99'],
+      ['alice', '98'],
+    ] as const) {
+      const session = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v2/session',
+          headers: { ...skHeaders, 'x-user-id': userId },
+        })
+      ).json<CreateSessionResponse>();
+      const response = await app.inject({
+        method: 'GET',
+        url: '/api/v2/wallet/payment-methods',
+        headers: { 'x-lockbox-session': session.client_token },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['x-ratelimit-remaining']).toBe(remaining);
+    }
+    await app.close();
+  });
+
+  it('charges a logged-out session separately from the same user after signing in again', async () => {
+    const { app, sessions, clock } = await buildTestApp();
+    const url = '/api/v2/wallet/payment-methods';
+    const previous = {
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+    };
+    const renewed = {
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+    };
+    const first = await app.inject({ method: 'GET', url, headers: renewed });
+    expect(first.headers['x-ratelimit-remaining']).toBe('99');
+    await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers: previous });
+    expect((await app.inject({ method: 'GET', url, headers: previous })).statusCode).toBe(401);
+    const next = await app.inject({ method: 'GET', url, headers: renewed });
+    expect(next.statusCode).toBe(200);
+    expect(next.headers['x-ratelimit-remaining']).toBe('98');
+    await app.close();
+  });
+
   it('revokes a session token so it can no longer authorize browser ops', async () => {
     const { app } = await buildTestApp();
     const session = (

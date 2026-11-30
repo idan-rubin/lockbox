@@ -10,7 +10,13 @@ import {
 } from '@lockbox/types';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { authenticate, authenticateBrowser, bearerToken, requireUserId } from '../auth/context.js';
+import {
+  authenticate,
+  authenticateBrowser,
+  bearerToken,
+  headerString,
+  requireUserId,
+} from '../auth/context.js';
 import type { RouteDeps } from './deps.js';
 
 const revealRateLimit = {
@@ -25,6 +31,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     app.post(
       '/api/v2/mandate/create',
       {
+        config: { rateLimitAuth: 'server' },
         schema: {
           body: createMandateRequestSchema,
           response: { 200: createMandateResponseSchema },
@@ -39,7 +46,10 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     // Server-only: the host backend mints a short-lived, user-bound token for its browser SDK.
     app.post(
       '/api/v2/session',
-      { schema: { response: { 200: createSessionResponseSchema } } },
+      {
+        config: { rateLimitAuth: 'server' },
+        schema: { response: { 200: createSessionResponseSchema } },
+      },
       async (req) => {
         const auth = await authenticate(req, deps.store);
         const { token, expiresAt } = deps.sessions.mint(
@@ -57,15 +67,9 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
       '/api/v2/session/revoke',
       { schema: { response: { 200: okResponse } } },
       async (req) => {
-        const raw = req.headers[LockboxHeaders.Session];
-        const token = Array.isArray(raw) ? raw[0] : raw;
-        if (token) {
-          const now = deps.clock();
-          const claims = deps.sessions.verify(token, now);
-          if (claims) {
-            await deps.revocations.revoke(claims.jti, claims.expiresAt, now);
-          }
-        }
+        const now = deps.clock();
+        const claims = deps.sessions.verify(headerString(req, LockboxHeaders.Session) ?? '', now);
+        if (claims) await deps.revocations.revoke(claims.jti, claims.expiresAt, now);
         return { status: 'ok' as const };
       },
     );
@@ -73,7 +77,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     app.post(
       '/api/v2/wallet/request_card_reveal_token',
       {
-        ...revealRateLimit,
+        config: { ...revealRateLimit.config, rateLimitAuth: 'server' },
         schema: {
           body: requestRevealTokenRequestSchema,
           response: { 200: requestRevealTokenResponseSchema },
@@ -92,7 +96,10 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     // security boundary (the token itself is the credential — see SECURITY.md).
     app.get(
       '/api/v2/wallet/reveal_card_details',
-      { ...revealRateLimit, schema: { response: { 200: revealCardDetailsResponseSchema } } },
+      {
+        config: { rateLimit: { ...revealRateLimit.config.rateLimit, hook: 'onRequest' } },
+        schema: { response: { 200: revealCardDetailsResponseSchema } },
+      },
       async (req) => {
         const userId = requireUserId(req);
         const token = bearerToken(req);
@@ -102,7 +109,10 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
 
     app.get(
       '/api/v2/wallet/payment-methods',
-      { schema: { response: { 200: paymentMethodsResponseSchema } } },
+      {
+        config: { rateLimitAuth: 'browser' },
+        schema: { response: { 200: paymentMethodsResponseSchema } },
+      },
       async (req) => {
         const auth = await authenticateBrowser(
           req,

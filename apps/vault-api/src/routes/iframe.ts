@@ -19,7 +19,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
     app.post(
       '/api/iframe/tokenize',
       {
-        config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+        config: { rateLimitAuth: 'browser', rateLimit: { max: 20, timeWindow: '1 minute' } },
         schema: { body: tokenizeRequestSchema, response: { 200: tokenizeResponseSchema } },
       },
       async (req) => {
@@ -37,7 +37,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
     app.post(
       '/api/iframe/cvv',
       {
-        config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+        config: { rateLimitAuth: 'browser', rateLimit: { max: 20, timeWindow: '1 minute' } },
         schema: { body: submitCvvRequestSchema, response: { 200: submitCvvResponseSchema } },
       },
       async (req) => {
@@ -54,7 +54,10 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
 
     app.get(
       '/api/iframe/cards',
-      { schema: { response: { 200: paymentMethodsResponseSchema } } },
+      {
+        config: { rateLimitAuth: 'browser' },
+        schema: { response: { 200: paymentMethodsResponseSchema } },
+      },
       async (req) => {
         const auth = await authenticateBrowser(
           req,
@@ -69,7 +72,10 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
 
     app.delete(
       '/api/iframe/cards/:id',
-      { schema: { params: idParams, response: { 200: okResponse } } },
+      {
+        config: { rateLimitAuth: 'browser' },
+        schema: { params: idParams, response: { 200: okResponse } },
+      },
       async (req) => {
         const auth = await authenticateBrowser(
           req,
@@ -85,7 +91,10 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
 
     app.post(
       '/api/iframe/cards/:id/default',
-      { schema: { params: idParams, response: { 200: okResponse } } },
+      {
+        config: { rateLimitAuth: 'browser' },
+        schema: { params: idParams, response: { 200: okResponse } },
+      },
       async (req) => {
         const auth = await authenticateBrowser(
           req,
