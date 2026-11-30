@@ -8,10 +8,17 @@ updates:
     groups:
       dev-dependencies:
         dependency-type: development
+      npm-security:
+        applies-to: security-updates
+        patterns: ['*']
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ['*']
   # Keep the SHA-pinned base images in both Dockerfiles patched (tag + digest).
   - package-ecosystem: docker
     directory: /apps/vault-api

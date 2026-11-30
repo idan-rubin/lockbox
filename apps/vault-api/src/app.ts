@@ -55,11 +55,11 @@ function rateLimitKey(req: FastifyRequest): string {
   return req.ip;
 }
 
-function parseTrustProxy(value: string | undefined): boolean | number | string[] {
-  if (!value) return false;
+function parseTrustProxy(value: string | undefined): boolean | string[] {
+  // Legacy hop counts cannot identify the connecting proxy. Fastify disables trust for them.
+  if (!value || /^\d+$/.test(value)) return false;
   if (value === 'true') return true;
   if (value === 'false') return false;
-  if (/^\d+$/.test(value)) return Number(value);
   return value
     .split(',')
     .map((s) => s.trim())
