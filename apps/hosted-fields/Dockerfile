@@ -3,11 +3,10 @@
 # VITE_* values are inlined at BUILD time — pass them as build args per environment.
 # Base images are pinned by digest (resolved via `docker buildx imagetools inspect`);
 # Dependabot (docker ecosystem) keeps the tag+digest current.
-FROM node:24-slim@sha256:c2d5ade763cacfb03fe9cb8e8af5d1be5041ff331921fa26a9b231ca3a4f780a AS build
-ENV PNPM_HOME=/pnpm
-ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
+FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
 WORKDIR /repo
+COPY package.json ./
+RUN npm install --global --ignore-scripts "$(node -p "require('./package.json').packageManager")"
 
 ARG VITE_VAULT_API_URL=http://localhost:8080
 ARG VITE_ALLOWED_ORIGINS=http://localhost:3000
@@ -26,7 +25,7 @@ RUN FRAME_ANCESTORS="$(printf '%s' "$VITE_ALLOWED_ORIGINS" | tr ',' ' ')" && \
         apps/hosted-fields/nginx.conf > apps/hosted-fields/nginx.runtime.conf
 
 # nginxinc/nginx-unprivileged runs as a non-root user (uid 101) and listens on 8080.
-FROM nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0 AS runtime
+FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS runtime
 COPY --from=build /repo/apps/hosted-fields/dist /usr/share/nginx/html
 COPY --from=build /repo/apps/hosted-fields/nginx.runtime.conf /etc/nginx/conf.d/default.conf
 EXPOSE 8080
