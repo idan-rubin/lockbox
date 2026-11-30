@@ -96,7 +96,10 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     // security boundary (the token itself is the credential — see SECURITY.md).
     app.get(
       '/api/v2/wallet/reveal_card_details',
-      { ...revealRateLimit, schema: { response: { 200: revealCardDetailsResponseSchema } } },
+      {
+        config: { rateLimit: { ...revealRateLimit.config.rateLimit, hook: 'onRequest' } },
+        schema: { response: { 200: revealCardDetailsResponseSchema } },
+      },
       async (req) => {
         const userId = requireUserId(req);
         const token = bearerToken(req);

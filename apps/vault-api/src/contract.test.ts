@@ -385,6 +385,11 @@ describe('vault-api contract', () => {
     const repeated = await reveal(app, reveal_token);
     expect(repeated.statusCode).toBe(401);
     expect(repeated.headers['x-ratelimit-remaining']).toBe('8');
+    for (let i = 0; i < 8; i++) await reveal(app, reveal_token);
+    const limited = await reveal(app, reveal_token);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json<ApiError>().error.code).toBe('rate_limited');
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
     await app.close();
   });
 
@@ -410,6 +415,25 @@ describe('vault-api contract', () => {
       expect(response.statusCode).toBe(200);
       expect(response.headers['x-ratelimit-remaining']).toBe(remaining);
     }
+    await app.close();
+  });
+
+  it('charges a logged-out session separately from the same user after signing in again', async () => {
+    const { app, sessions, clock } = await buildTestApp();
+    const url = '/api/v2/wallet/payment-methods';
+    const previous = {
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+    };
+    const renewed = {
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+    };
+    const first = await app.inject({ method: 'GET', url, headers: renewed });
+    expect(first.headers['x-ratelimit-remaining']).toBe('99');
+    await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers: previous });
+    expect((await app.inject({ method: 'GET', url, headers: previous })).statusCode).toBe(401);
+    const next = await app.inject({ method: 'GET', url, headers: renewed });
+    expect(next.statusCode).toBe(200);
+    expect(next.headers['x-ratelimit-remaining']).toBe('98');
     await app.close();
   });
 

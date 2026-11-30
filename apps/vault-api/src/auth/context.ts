@@ -6,10 +6,13 @@ import { hashSecret, safeEqualHex } from './keys.js';
 import type { SessionRevocationStore } from './session-revocation.js';
 import type { SessionSigner } from './session.js';
 
-export interface AuthContext {
-  tenantId: string;
-  userId: string;
-}
+export type AuthContext = { tenantId: string; userId: string } & (
+  | { credential: 'api-key' }
+  | { credential: 'session'; expiresAt: Date }
+);
+
+// The preHandler limiter and route share successful authentication for this request only.
+const verifiedRequests = new WeakMap<FastifyRequest, AuthContext>();
 
 // Every char must be printable and non-space (no control chars / whitespace / DEL).
 function userIdHasOnlyPrintableChars(value: string): boolean {
@@ -38,43 +41,33 @@ export function requireUserId(req: FastifyRequest): string {
   return userId;
 }
 
-// The rate limiter and route authenticate the same request. Share the indexed lookup for
-// this request only so a revoked key is always rechecked on the next request.
-const verifiedTenants = new WeakMap<FastifyRequest, string | null>();
-
-export async function verifiedSecretKeyTenant(
-  req: FastifyRequest,
-  store: Store,
-  presented: string,
-): Promise<string | null> {
-  const cached = verifiedTenants.get(req);
-  if (cached !== undefined) return cached;
-  const presentedHash = hashSecret(presented);
-  const record = await store.findApiKeyByHash(presentedHash);
-  const tenant =
-    record?.kind === 'secret' && safeEqualHex(record.keyHash, presentedHash)
-      ? record.tenantId
-      : null;
-  verifiedTenants.set(req, tenant);
-  return tenant;
-}
-
 async function secretKeyTenant(req: FastifyRequest, store: Store): Promise<string | null> {
   const presented = headerString(req, LockboxHeaders.ApiKey);
   if (!presented) return null;
-  const tenant = await verifiedSecretKeyTenant(req, store, presented);
-  if (tenant === null) throw Errors.unauthorized('Invalid API key');
-  return tenant;
+  const presentedHash = hashSecret(presented);
+  const record = await store.findApiKeyByHash(presentedHash);
+  if (!record || record.kind !== 'secret' || !safeEqualHex(record.keyHash, presentedHash)) {
+    throw Errors.unauthorized('Invalid API key');
+  }
+  return record.tenantId;
+}
+
+function authenticatedKey(req: FastifyRequest, tenantId: string, userId: string): AuthContext {
+  const auth = { credential: 'api-key', tenantId, userId } as const;
+  verifiedRequests.set(req, auth);
+  return auth;
 }
 
 /** Server-to-server auth: the secret API key (x-api-key) + x-user-id. */
 export async function authenticate(req: FastifyRequest, store: Store): Promise<AuthContext> {
+  const cached = verifiedRequests.get(req);
+  if (cached?.credential === 'api-key') return cached;
   const userId = requireUserId(req);
   const tenantId = await secretKeyTenant(req, store);
   if (tenantId === null) {
     throw Errors.unauthorized(`Missing ${LockboxHeaders.ApiKey}`);
   }
-  return { tenantId, userId };
+  return authenticatedKey(req, tenantId, userId);
 }
 
 /**
@@ -88,9 +81,11 @@ export async function authenticateBrowser(
   revocations: SessionRevocationStore,
   now: Date,
 ): Promise<AuthContext> {
+  const cached = verifiedRequests.get(req);
+  if (cached && (cached.credential === 'api-key' || cached.expiresAt > now)) return cached;
   const apiKeyTenant = await secretKeyTenant(req, store);
   if (apiKeyTenant !== null) {
-    return { tenantId: apiKeyTenant, userId: requireUserId(req) };
+    return authenticatedKey(req, apiKeyTenant, requireUserId(req));
   }
   const token = headerString(req, LockboxHeaders.Session);
   if (!token) {
@@ -100,16 +95,22 @@ export async function authenticateBrowser(
   if (!claims) {
     throw Errors.unauthorized('Invalid or expired session');
   }
-  let revoked = false;
+  const auth = {
+    credential: 'session',
+    tenantId: claims.tenantId,
+    userId: claims.userId,
+    expiresAt: claims.expiresAt,
+  } as const;
+  let revoked: boolean;
   try {
     revoked = await revocations.isRevoked(claims.jti, now);
   } catch (err) {
     req.log.warn({ err }, 'session_revocation_check_failed'); // fail open on store outage
+    return auth;
   }
-  if (revoked) {
-    throw Errors.unauthorized('Session has been revoked');
-  }
-  return { tenantId: claims.tenantId, userId: claims.userId };
+  if (revoked) throw Errors.unauthorized('Session has been revoked');
+  verifiedRequests.set(req, auth);
+  return auth;
 }
 
 export function bearerToken(req: FastifyRequest): string {

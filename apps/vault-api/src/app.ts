@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { apiError, LockboxErrorCode, LockboxHeaders } from '@lockbox/types';
+import { apiError, LockboxErrorCode } from '@lockbox/types';
 import Fastify, { type FastifyRequest } from 'fastify';
 import {
   hasZodFastifySchemaValidationErrors,
@@ -12,7 +12,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { type AuditStore, InMemoryAuditStore, LoggingAuditStore } from './audit/store.js';
-import { headerString, verifiedSecretKeyTenant } from './auth/context.js';
+import { authenticate, authenticateBrowser } from './auth/context.js';
 import {
   InMemorySessionRevocationStore,
   type SessionRevocationStore,
@@ -50,22 +50,24 @@ async function rateLimitKey(
   req: FastifyRequest,
   store: Store,
   sessions: SessionSigner,
+  revocations: SessionRevocationStore,
   clock: Clock,
 ): Promise<string> {
   const mode = req.routeOptions.config.rateLimitAuth;
   if (!mode) return req.ip;
 
-  const apiKey = headerString(req, LockboxHeaders.ApiKey);
-  if (apiKey) {
-    const tenant = await verifiedSecretKeyTenant(req, store, apiKey);
-    return tenant === null ? req.ip : `tenant:${tenant}`;
+  try {
+    const auth =
+      mode === 'server'
+        ? await authenticate(req, store)
+        : await authenticateBrowser(req, store, sessions, revocations, clock());
+    return auth.credential === 'api-key'
+      ? `tenant:${auth.tenantId}`
+      : `user:${JSON.stringify([auth.tenantId, auth.userId])}`;
+  } catch (err) {
+    if (err instanceof AppError && err.statusCode === 401) return req.ip;
+    throw err;
   }
-  if (mode === 'browser') {
-    const session = headerString(req, LockboxHeaders.Session);
-    const claims = session && sessions.verify(session, clock());
-    if (claims) return `user:${JSON.stringify([claims.tenantId, claims.userId])}`;
-  }
-  return req.ip;
 }
 
 function parseTrustProxy(value: string | undefined): boolean | string[] {
@@ -129,15 +131,21 @@ export async function buildApp(options: BuildAppOptions) {
   await app.register(rateLimit, {
     max: 100,
     timeWindow: '1 minute',
-    keyGenerator: (req) => rateLimitKey(req, store, sessions, clock),
+    // Resolve credentials after body parsing, immediately before the route handler.
+    hook: 'preHandler',
+    keyGenerator: (req) => rateLimitKey(req, store, sessions, revocations, clock),
     errorResponseBuilder: () => Errors.rateLimited(),
   });
 
-  // Bound unauthenticated API-key lookups before consulting the tenant store.
-  const limitKeyLookups = app.createRateLimit({ keyGenerator: (req) => req.ip });
+  // Bound work before body parsing and credential lookups. This ceiling allows a shared
+  // ingress to serve 60 tenants at the default quota of 100 requests/minute apiece.
+  const limitCredentialChecks = app.createRateLimit({ max: 6_000, keyGenerator: (req) => req.ip });
+  const limitPublicRequests = app.createRateLimit({ max: 100, keyGenerator: (req) => req.ip });
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.routeOptions.config.rateLimitAuth || !headerString(req, LockboxHeaders.ApiKey)) return;
-    const limit = await limitKeyLookups(req);
+    const earlyLimit = req.routeOptions.config.rateLimitAuth
+      ? limitCredentialChecks
+      : limitPublicRequests;
+    const limit = await earlyLimit(req);
     if (!limit.isAllowed && limit.isExceeded) {
       reply.header('retry-after', limit.ttlInSeconds);
       throw Errors.rateLimited();
