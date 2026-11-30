@@ -2,7 +2,7 @@
 # Build context is the repo root: docker build -f apps/vault-api/Dockerfile .
 # Base image pinned by digest (resolved via `docker buildx imagetools inspect node:24-slim`);
 # Dependabot (docker ecosystem) keeps the tag+digest current.
-FROM node:24-slim@sha256:c2d5ade763cacfb03fe9cb8e8af5d1be5041ff331921fa26a9b231ca3a4f780a AS base
+FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS base
 ENV PNPM_HOME=/pnpm
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
@@ -16,7 +16,7 @@ RUN pnpm --filter @lockbox/types build && pnpm --filter @lockbox/vault-api build
 # --legacy: pnpm 10 otherwise refuses to deploy workspaces without inject-workspace-packages.
 RUN pnpm --filter @lockbox/vault-api deploy --prod --legacy /app
 
-FROM node:24-slim@sha256:c2d5ade763cacfb03fe9cb8e8af5d1be5041ff331921fa26a9b231ca3a4f780a AS runtime
+FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app /app
