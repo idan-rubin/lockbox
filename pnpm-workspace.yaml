@@ -9,5 +9,5 @@ catalog:
   tsup: ^8.3.5
   vitest: ^4.1.9
   '@vitest/coverage-v8': ^4.1.9
-  zod: ^4.4.3
+  zod: ^4.6.6
   '@types/node': ^26.0.0
