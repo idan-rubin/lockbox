@@ -3,7 +3,7 @@
 # VITE_* values are inlined at BUILD time — pass them as build args per environment.
 # Base images are pinned by digest (resolved via `docker buildx imagetools inspect`);
 # Dependabot (docker ecosystem) keeps the tag+digest current.
-FROM node:24-slim@sha256:c2d5ade763cacfb03fe9cb8e8af5d1be5041ff331921fa26a9b231ca3a4f780a AS build
+FROM node:26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
 ENV PNPM_HOME=/pnpm
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
