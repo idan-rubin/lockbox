@@ -1,6 +1,6 @@
 {
   "name": "@idan-rubin/lockbox-wallet",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "MIT",
   "description": "Lockbox React SDK — drop-in card capture, CVV collection, and saved-card management via the hosted-fields iframe.",
   "type": "module",
