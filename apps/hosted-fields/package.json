@@ -18,7 +18,7 @@
     "@lockbox/types": "workspace:*",
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "vite": "^7.3.5",
+    "vite": "^7.3.8",
     "vitest": "catalog:"
   }
 }
