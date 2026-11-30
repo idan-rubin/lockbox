@@ -83,9 +83,9 @@ export async function authenticateBrowser(
 ): Promise<AuthContext> {
   const cached = verifiedRequests.get(req);
   if (cached && (cached.credential === 'api-key' || cached.expiresAt > now)) return cached;
-  const apiKeyTenant = await secretKeyTenant(req, store);
-  if (apiKeyTenant !== null) {
-    return authenticatedKey(req, apiKeyTenant, requireUserId(req));
+  const tenantId = await secretKeyTenant(req, store);
+  if (tenantId !== null) {
+    return authenticatedKey(req, tenantId, requireUserId(req));
   }
   const token = headerString(req, LockboxHeaders.Session);
   if (!token) {
