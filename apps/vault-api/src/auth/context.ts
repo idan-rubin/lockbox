@@ -20,7 +20,7 @@ function userIdHasOnlyPrintableChars(value: string): boolean {
   return true;
 }
 
-function headerString(req: FastifyRequest, name: string): string | undefined {
+export function headerString(req: FastifyRequest, name: string): string | undefined {
   const value = req.headers[name];
   return Array.isArray(value) ? value[0] : value;
 }
@@ -38,17 +38,33 @@ export function requireUserId(req: FastifyRequest): string {
   return userId;
 }
 
-// Resolve the tenant from a secret API key, or null if none presented. Throws on a key that is
-// missing/non-secret/mismatched; the constant-time confirm backs up the indexed lookup.
+// The rate limiter and route authenticate the same request. Share the indexed lookup for
+// this request only so a revoked key is always rechecked on the next request.
+const verifiedTenants = new WeakMap<FastifyRequest, string | null>();
+
+export async function verifiedSecretKeyTenant(
+  req: FastifyRequest,
+  store: Store,
+  presented: string,
+): Promise<string | null> {
+  const cached = verifiedTenants.get(req);
+  if (cached !== undefined) return cached;
+  const presentedHash = hashSecret(presented);
+  const record = await store.findApiKeyByHash(presentedHash);
+  const tenant =
+    record?.kind === 'secret' && safeEqualHex(record.keyHash, presentedHash)
+      ? record.tenantId
+      : null;
+  verifiedTenants.set(req, tenant);
+  return tenant;
+}
+
 async function secretKeyTenant(req: FastifyRequest, store: Store): Promise<string | null> {
   const presented = headerString(req, LockboxHeaders.ApiKey);
   if (!presented) return null;
-  const presentedHash = hashSecret(presented);
-  const record = await store.findApiKeyByHash(presentedHash);
-  if (!record || record.kind !== 'secret' || !safeEqualHex(record.keyHash, presentedHash)) {
-    throw Errors.unauthorized('Invalid API key');
-  }
-  return record.tenantId;
+  const tenant = await verifiedSecretKeyTenant(req, store, presented);
+  if (tenant === null) throw Errors.unauthorized('Invalid API key');
+  return tenant;
 }
 
 /** Server-to-server auth: the secret API key (x-api-key) + x-user-id. */

@@ -13,6 +13,7 @@ export class AppError extends Error {
 }
 
 export const Errors = {
+  rateLimited: () => new AppError(LockboxErrorCode.RateLimited, 429, 'Too many requests.'),
   cvvExpired: () =>
     new AppError(LockboxErrorCode.CvvExpired, 400, 'CVV expired. Please re-enter CVV.'),
   cardNotFound: () => new AppError(LockboxErrorCode.CardNotFound, 404, 'Card not found.'),

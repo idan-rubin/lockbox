@@ -12,7 +12,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { type AuditStore, InMemoryAuditStore, LoggingAuditStore } from './audit/store.js';
-import { hashSecret } from './auth/keys.js';
+import { headerString, verifiedSecretKeyTenant } from './auth/context.js';
 import {
   InMemorySessionRevocationStore,
   type SessionRevocationStore,
@@ -21,7 +21,7 @@ import { SessionSigner } from './auth/session.js';
 import { type Clock, systemClock } from './clock.js';
 import type { Config } from './config.js';
 import { type CvvStore, InMemoryCvvStore } from './cvv/store.js';
-import { AppError } from './errors.js';
+import { AppError, Errors } from './errors.js';
 import { buildLoggerOptions } from './logging.js';
 import { healthRoutes } from './routes/health.js';
 import { iframeRoutes } from './routes/iframe.js';
@@ -40,18 +40,31 @@ export interface BuildAppOptions {
   clock?: Clock;
 }
 
-function header(req: FastifyRequest, name: string): string | undefined {
-  const v = req.headers[name];
-  return Array.isArray(v) ? v[0] : v;
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    rateLimitAuth?: 'server' | 'browser';
+  }
 }
 
-function rateLimitKey(req: FastifyRequest): string {
-  const apiKey = header(req, LockboxHeaders.ApiKey);
-  if (apiKey) return `k:${hashSecret(apiKey)}`;
-  const session = header(req, LockboxHeaders.Session);
-  if (session) return `s:${hashSecret(session)}`;
-  // Bearer (reveal) and anonymous traffic: key by client IP. Never key on x-user-id here — it is
-  // attacker-controlled on the reveal route, so rotating it would mint unlimited buckets.
+async function rateLimitKey(
+  req: FastifyRequest,
+  store: Store,
+  sessions: SessionSigner,
+  clock: Clock,
+): Promise<string> {
+  const mode = req.routeOptions.config.rateLimitAuth;
+  if (!mode) return req.ip;
+
+  const apiKey = headerString(req, LockboxHeaders.ApiKey);
+  if (apiKey) {
+    const tenant = await verifiedSecretKeyTenant(req, store, apiKey);
+    return tenant === null ? req.ip : `tenant:${tenant}`;
+  }
+  if (mode === 'browser') {
+    const session = headerString(req, LockboxHeaders.Session);
+    const claims = session && sessions.verify(session, clock());
+    if (claims) return `user:${JSON.stringify([claims.tenantId, claims.userId])}`;
+  }
   return req.ip;
 }
 
@@ -113,7 +126,23 @@ export async function buildApp(options: BuildAppOptions) {
 
   await app.register(helmet);
   await app.register(cors, { origin: corsOrigins });
-  await app.register(rateLimit, { max: 100, timeWindow: '1 minute', keyGenerator: rateLimitKey });
+  await app.register(rateLimit, {
+    max: 100,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => rateLimitKey(req, store, sessions, clock),
+    errorResponseBuilder: () => Errors.rateLimited(),
+  });
+
+  // Bound unauthenticated API-key lookups before consulting the tenant store.
+  const limitKeyLookups = app.createRateLimit({ keyGenerator: (req) => req.ip });
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.routeOptions.config.rateLimitAuth || !headerString(req, LockboxHeaders.ApiKey)) return;
+    const limit = await limitKeyLookups(req);
+    if (!limit.isAllowed && limit.isExceeded) {
+      reply.header('retry-after', limit.ttlInSeconds);
+      throw Errors.rateLimited();
+    }
+  });
 
   app.addHook('onSend', (_req, reply, payload, done) => {
     reply.header('cache-control', 'no-store');
