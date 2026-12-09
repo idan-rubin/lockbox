@@ -7,8 +7,7 @@ import type { SessionRevocationStore } from './session-revocation.js';
 import type { SessionSigner } from './session.js';
 
 export type AuthContext = { tenantId: string; userId: string } & (
-  | { credential: 'api-key' }
-  | { credential: 'session'; expiresAt: Date }
+  { credential: 'api-key' } | { credential: 'session'; expiresAt: Date }
 );
 
 // The preHandler limiter and route share successful authentication for this request only.
