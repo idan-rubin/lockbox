@@ -29,7 +29,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
     "clean": "rm -rf dist .turbo"
@@ -43,8 +43,8 @@
   "devDependencies": {
     "@lockbox/types": "workspace:*",
     "@lockbox/wallet-core": "workspace:*",
-    "@types/react": "^19.0.2",
-    "react": "^19.0.0",
+    "@types/react": "^19.3.3",
+    "react": "^19.3.1",
     "tsup": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
