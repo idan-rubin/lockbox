@@ -43,8 +43,8 @@
   "devDependencies": {
     "@lockbox/types": "workspace:*",
     "@lockbox/wallet-core": "workspace:*",
-    "@types/react": "^19.0.2",
-    "react": "^19.0.0",
+    "@types/react": "^19.3.3",
+    "react": "^19.3.1",
     "tsup": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
