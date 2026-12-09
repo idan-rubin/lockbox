@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
-    "@fastify/helmet": "^13.0.1",
+    "@fastify/helmet": "^13.2.0",
     "@fastify/rate-limit": "^11.3.0",
     "@lockbox/types": "workspace:*",
     "drizzle-orm": "^0.45.4",
