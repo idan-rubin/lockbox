@@ -11,6 +11,9 @@ spec:
           # Local: AES-GCM envelope provider + local KMS. development relaxes the prod-only
           # guards (rediss:// TLS, non-local KMS, https origins) that don't apply to an
           # in-cluster plaintext datastore on *.local. Hostnames/origins come from the secret.
+          # LOCKBOX_ALLOW_LOCAL_KMS is the explicit opt-in the vault requires before it wraps
+          # persisted card keys with the local KMS; production refuses it.
           env:
             - { name: NODE_ENV, value: development }
             - { name: LOCKBOX_VAULT_PROVIDER, value: envelope }
+            - { name: LOCKBOX_ALLOW_LOCAL_KMS, value: 'true' }

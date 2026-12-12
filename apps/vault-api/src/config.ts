@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const MAX_CVV_TTL_MINUTES = 60;
@@ -14,7 +15,7 @@ const DEV_SECRET_LITERALS = [
 ];
 
 const configSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  NODE_ENV: z.enum(['development', 'test', 'production']),
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(8080),
   LOG_LEVEL: z.string().default('info'),
@@ -36,6 +37,11 @@ const configSchema = z.object({
   LOCKBOX_VAULT_URL: z.string().optional(),
   LOCKBOX_VAULT_TOKEN: z.string().optional(),
   LOCKBOX_KMS: z.enum(['local', 'transit']).default('local'),
+  // Development only: lets the local KMS wrap card keys that are persisted to a database.
+  LOCKBOX_ALLOW_LOCAL_KMS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
   LOCKBOX_TRANSIT_ADDR: z.string().optional(),
   LOCKBOX_TRANSIT_TOKEN: z.string().optional(),
   LOCKBOX_TRANSIT_KEY_NAME: z.string().default('lockbox'),
@@ -84,7 +90,28 @@ function isPublicHttpsOrigin(origin: string): boolean {
   }
 }
 
+function isProxyAddress(entry: string): boolean {
+  const [address = '', prefix, ...rest] = entry.split('/');
+  const version = isIP(address);
+  if (version === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  if (!/^\d{1,3}$/.test(prefix)) return false;
+  const bits = Number(prefix);
+  return bits >= 8 && bits <= (version === 4 ? 32 : 128);
+}
+
+function isProxyAddressList(value: string | undefined): boolean {
+  const entries = (value ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return entries.length > 0 && entries.every(isProxyAddress);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  if (!env.NODE_ENV) {
+    throw new Error('Invalid configuration: NODE_ENV must be set explicitly');
+  }
   const config = configSchema.parse(env);
   const problems: string[] = [];
   const isProd = config.NODE_ENV === 'production';
@@ -113,6 +140,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       config.LOCKBOX_SEED_SECRET_KEY
     ) {
       problems.push('LOCKBOX_SEED_* must not be set in production');
+    }
+    if (config.LOCKBOX_ALLOW_LOCAL_KMS) {
+      problems.push('LOCKBOX_ALLOW_LOCAL_KMS must not be set in production');
+    }
+    if (!isProxyAddressList(config.LOCKBOX_TRUST_PROXY)) {
+      problems.push(
+        'LOCKBOX_TRUST_PROXY must list the ingress proxy addresses or CIDR ranges in production',
+      );
     }
   }
 
@@ -149,6 +184,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.LOCKBOX_VAULT_PROVIDER === 'envelope' && config.LOCKBOX_KMS === 'local') {
       if (isProd) {
         problems.push('LOCKBOX_KMS must not be "local" (use a real KMS such as transit)');
+      } else if (!config.LOCKBOX_ALLOW_LOCAL_KMS) {
+        problems.push(
+          'LOCKBOX_KMS must not be "local" when a database is configured ' +
+            '(use transit, or set LOCKBOX_ALLOW_LOCAL_KMS=true for local development)',
+        );
       } else if (!config.LOCKBOX_KMS_SECRET) {
         problems.push('LOCKBOX_KMS_SECRET is required when persisting with the local KMS');
       } else if (config.LOCKBOX_KMS_SECRET.length < MIN_SECRET_LENGTH) {

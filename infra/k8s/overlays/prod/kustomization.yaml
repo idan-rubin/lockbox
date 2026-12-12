@@ -3,7 +3,8 @@ kind: Kustomization
 
 # Prod (AMD64). Envelope provider + Vault transit KMS. Hostnames, origins, datastore URLs,
 # transit token and tenants are operator-supplied (scripts/values.prod.env); cert-manager TLS
-# + the IngressRoute are generated from those by scripts/deploy.sh. Images pinned to the SHA.
+# + the IngressRoute are generated from those by scripts/deploy.sh, which is the only deploy
+# path. It pins both images by registry digest at deploy time.
 #
 # CDE NetworkPolicies (infra/k8s/networkpolicy-cde.yaml) require a NetworkPolicy-enforcing CNI
 # (k3s ships flannel, which does not enforce). Add them once a CNI + topology labels are confirmed.

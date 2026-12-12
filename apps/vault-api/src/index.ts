@@ -12,7 +12,11 @@ async function main(): Promise<void> {
     cvv: backends.cvv,
     audit: backends.audit,
     revocations: backends.revocations,
+    rateLimitRedis: backends.redis,
   });
+  if (config.LOCKBOX_ALLOW_LOCAL_KMS) {
+    app.log.warn('local_kms_allowed_for_development');
+  }
 
   const SHUTDOWN_TIMEOUT_MS = 10_000;
   const shutdown = (signal: string) => {

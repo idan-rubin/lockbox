@@ -4,7 +4,7 @@ kind: Kustomization
 # Local docker-desktop (ARM). Envelope provider + vault-owned Postgres/Redis. Hostnames,
 # origins, datastore URLs and tenants are operator-supplied (scripts/values.local.env);
 # the IngressRoute is generated from those by scripts/deploy.sh. Images pushed to a registry
-# (docker-desktop k8s can't see the local docker build store) and pinned to the build SHA.
+# (docker-desktop k8s can't see the local docker build store) and pinned by registry digest.
 resources:
   - ../../base
   - datastores.yaml

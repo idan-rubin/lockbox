@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { type AuditStore, InMemoryAuditStore } from './audit/store.js';
+import type { Redis } from 'ioredis';
 import { hashSecret } from './auth/keys.js';
 import {
   InMemorySessionRevocationStore,
@@ -15,6 +16,7 @@ export interface Backends {
   cvv: CvvStore;
   audit: AuditStore;
   revocations: SessionRevocationStore;
+  redis?: Redis;
   dispose: () => Promise<void>;
 }
 
@@ -46,6 +48,7 @@ export async function createBackends(config: Config): Promise<Backends> {
 
   let cvv: CvvStore;
   let revocations: SessionRevocationStore;
+  let redis: Redis | undefined;
   if (config.REDIS_URL) {
     const [{ default: IORedis }, { RedisCvvStore }, { RedisSessionRevocationStore }] =
       await Promise.all([
@@ -53,11 +56,12 @@ export async function createBackends(config: Config): Promise<Backends> {
         import('./cvv/redis.js'),
         import('./auth/session-revocation-redis.js'),
       ]);
-    const redis = new IORedis(config.REDIS_URL);
-    cvv = new RedisCvvStore(redis);
-    revocations = new RedisSessionRevocationStore(redis);
+    const client = new IORedis(config.REDIS_URL);
+    redis = client;
+    cvv = new RedisCvvStore(client);
+    revocations = new RedisSessionRevocationStore(client);
     disposers.push(async () => {
-      await redis.quit();
+      await client.quit();
     });
   } else {
     cvv = new InMemoryCvvStore();
@@ -69,6 +73,7 @@ export async function createBackends(config: Config): Promise<Backends> {
     cvv,
     audit,
     revocations,
+    redis,
     dispose: async () => {
       for (const disposer of disposers) await disposer();
     },

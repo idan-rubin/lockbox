@@ -9,6 +9,7 @@ import {
   revealCardDetailsResponseSchema,
 } from '@lockbox/types';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   authenticate,
@@ -17,11 +18,19 @@ import {
   headerString,
   requireUserId,
 } from '../auth/context.js';
+import { hashSecret } from '../auth/keys.js';
 import type { RouteDeps } from './deps.js';
 
 const revealRateLimit = {
   config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
 } as const;
+
+// Counted per presented token and client address, so attempts with one token cannot use up
+// the budget of another.
+function revealRateLimitKey(req: FastifyRequest): string {
+  const presented = headerString(req, 'authorization') ?? '';
+  return `${hashSecret(presented).slice(0, 32)}:${req.ip}`;
+}
 
 const okResponse = z.object({ status: z.literal('ok') });
 
@@ -97,7 +106,13 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     app.get(
       '/api/v2/wallet/reveal_card_details',
       {
-        config: { rateLimit: { ...revealRateLimit.config.rateLimit, hook: 'onRequest' } },
+        config: {
+          rateLimit: {
+            ...revealRateLimit.config.rateLimit,
+            hook: 'onRequest',
+            keyGenerator: revealRateLimitKey,
+          },
+        },
         schema: { response: { 200: revealCardDetailsResponseSchema } },
       },
       async (req) => {

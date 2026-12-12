@@ -12,7 +12,11 @@ export function healthRoutes(
   return (app) => {
     app.get(
       '/healthz',
-      { schema: { response: { 200: z.object({ status: z.string() }) } } },
+      {
+        // Liveness must not depend on the rate-limit store.
+        config: { rateLimit: false },
+        schema: { response: { 200: z.object({ status: z.string() }) } },
+      },
       () => ({ status: 'ok' }),
     );
 

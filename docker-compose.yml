@@ -44,6 +44,7 @@ services:
       REDIS_URL: redis://redis:6379
       LOCKBOX_VAULT_PROVIDER: envelope
       LOCKBOX_KMS: local
+      LOCKBOX_ALLOW_LOCAL_KMS: 'true'
       LOCKBOX_KMS_KEY_ID: local
       # Dev-only secrets with safe placeholder defaults; override via a local .env.
       # Supply real key material / a provider-backed vault in production. (A runtime

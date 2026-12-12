@@ -137,13 +137,22 @@ export async function buildApp(options: BuildAppOptions) {
     hook: 'preHandler',
     keyGenerator: (req) => rateLimitKey(req, store, sessions, revocations, clock),
     errorResponseBuilder: () => Errors.rateLimited(),
+    redis: options.rateLimitRedis,
+    nameSpace: 'lockbox:ratelimit:',
   });
 
   // Bound work before body parsing and credential lookups. This ceiling allows a shared
   // ingress to serve 60 tenants at the default quota of 100 requests/minute apiece.
-  const limitCredentialChecks = app.createRateLimit({ max: 6_000, keyGenerator: (req) => req.ip });
-  const limitPublicRequests = app.createRateLimit({ max: 100, keyGenerator: (req) => req.ip });
+  const limitCredentialChecks = app.createRateLimit({
+    max: 6_000,
+    keyGenerator: (req) => `credential:${req.ip}`,
+  });
+  const limitPublicRequests = app.createRateLimit({
+    max: 100,
+    keyGenerator: (req) => `public:${req.ip}`,
+  });
   app.addHook('onRequest', async (req, reply) => {
+    if (req.routeOptions.config.rateLimit === false) return;
     const earlyLimit = req.routeOptions.config.rateLimitAuth
       ? limitCredentialChecks
       : limitPublicRequests;

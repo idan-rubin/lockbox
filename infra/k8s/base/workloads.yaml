@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: vault-api
-          # CI sets the SHA-pinned tag via a kustomize overlay (never :latest).
+          # scripts/deploy.sh pins the image by registry digest via the overlay (never :latest).
           image: lockbox/vault-api:0.0.0
           imagePullPolicy: IfNotPresent
           ports:

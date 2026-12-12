@@ -16,6 +16,7 @@
 #   DATABASE_URL REDIS_URL  the vault's own datastores
 #   LOCKBOX_SEED            JSON array of tenants to register (optional; consumers can self-register)
 #   prod: LOCKBOX_TRANSIT_ADDR LOCKBOX_TRANSIT_TOKEN   Vault transit KMS for the KEK
+#   prod: LOCKBOX_TRUST_PROXY                          ingress controller address range
 #
 set -euo pipefail
 
@@ -34,6 +35,11 @@ if [ -f "$VALUES" ]; then set -a; . "$VALUES"; set +a; fi
 # Required operator config (no consumer/host defaults baked into the platform).
 : "${REGISTRY:?set REGISTRY}" "${VAULT_HOST:?set VAULT_HOST}" "${FIELDS_HOST:?set FIELDS_HOST}"
 : "${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS}" "${DATABASE_URL:?set DATABASE_URL}" "${REDIS_URL:?set REDIS_URL}"
+
+# Production runs a committed revision only, so the deployed image can be traced to its source.
+if [ "$ENV" = prod ] && [ -n "$(git status --porcelain)" ]; then
+  echo "refusing to deploy prod with uncommitted changes" >&2; exit 1
+fi
 
 NS=lockbox
 OVERLAY="infra/k8s/overlays/${ENV}"
@@ -56,6 +62,13 @@ IFRAME_ORIGIN="$(join_csv_https "$FIELDS_HOST")"
 
 log() { printf '\n\033[1;36m▶ %s\033[0m\n' "$*"; }
 
+# Registry digest of a pushed image, so the cluster runs exactly the image built here.
+pushed_ref() {
+  local repo="${1%:*}"
+  docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" \
+    | grep -m1 "^${repo}@sha256:" || { echo "no registry digest for $1" >&2; return 1; }
+}
+
 # --- 1. Namespace + lockbox-secrets (all runtime config; reuse crypto across re-runs) ----
 log "Namespace + lockbox-secrets"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
@@ -71,11 +84,15 @@ if [ "$ENV" = local ]; then
   SECRET_ARGS+=(--from-literal=LOCKBOX_KMS_SECRET="$(read_or_gen LOCKBOX_KMS_SECRET)" --from-literal=LOCKBOX_KMS_KEY_ID=local-dev)
 else
   : "${LOCKBOX_TRANSIT_TOKEN:?set LOCKBOX_TRANSIT_TOKEN for prod}" "${LOCKBOX_TRANSIT_ADDR:?set LOCKBOX_TRANSIT_ADDR for prod}"
+  : "${LOCKBOX_TRUST_PROXY:?set LOCKBOX_TRUST_PROXY for prod}"
   SECRET_ARGS+=(
     --from-literal=LOCKBOX_TRANSIT_ADDR="$LOCKBOX_TRANSIT_ADDR"
     --from-literal=LOCKBOX_TRANSIT_TOKEN="$LOCKBOX_TRANSIT_TOKEN"
     --from-literal=LOCKBOX_TRANSIT_KEY_NAME="${LOCKBOX_TRANSIT_KEY_NAME:-lockbox}"
   )
+fi
+if [ -n "${LOCKBOX_TRUST_PROXY:-}" ]; then
+  SECRET_ARGS+=(--from-literal=LOCKBOX_TRUST_PROXY="$LOCKBOX_TRUST_PROXY")
 fi
 kubectl create secret generic lockbox-secrets -n "$NS" "${SECRET_ARGS[@]}" --dry-run=client -o yaml | kubectl apply -f -
 
@@ -83,18 +100,21 @@ kubectl create secret generic lockbox-secrets -n "$NS" "${SECRET_ARGS[@]}" --dry
 log "Building + pushing $VAULT_IMG"
 docker build --platform "$PLATFORM" -f apps/vault-api/Dockerfile -t "$VAULT_IMG" .
 docker push "$VAULT_IMG"
+VAULT_REF="$(pushed_ref "$VAULT_IMG")"
 log "Building + pushing $FIELDS_IMG"
 docker build --platform "$PLATFORM" -f apps/hosted-fields/Dockerfile \
   --build-arg VITE_VAULT_API_URL="https://${PRIMARY_VAULT_HOST}" \
   --build-arg VITE_ALLOWED_ORIGINS="$ALLOWED_ORIGINS" \
   -t "$FIELDS_IMG" .
 docker push "$FIELDS_IMG"
+FIELDS_REF="$(pushed_ref "$FIELDS_IMG")"
 
-# --- 3. Apply the overlay (SHA-pinned images), then the env-derived ingress ---------------
+# --- 3. Apply the overlay (digest-pinned images), then the env-derived ingress ------------
 log "Applying $OVERLAY"
-( cd "$OVERLAY" && kustomize edit set image "lockbox/vault-api=${VAULT_IMG}" "lockbox/hosted-fields=${FIELDS_IMG}" )
+trap 'git checkout -- "${OVERLAY}/kustomization.yaml" 2>/dev/null || true' EXIT
+( cd "$OVERLAY" && kustomize edit set image "lockbox/vault-api=${VAULT_REF}" "lockbox/hosted-fields=${FIELDS_REF}" )
 kubectl apply -k "$OVERLAY"
-# Restore the committed overlay (the SHA pin is a transient deploy-time edit, not a repo change).
+# Restore the committed overlay (the digest pin is a transient deploy-time edit, not a repo change).
 git checkout -- "${OVERLAY}/kustomization.yaml" 2>/dev/null || true
 
 log "Applying ingress for $VAULT_HOST / $FIELDS_HOST"
@@ -135,7 +155,7 @@ kubectl -n "$NS" rollout status deploy/hosted-fields --timeout=180s
 # --- 4. Register tenants (optional; consumers may self-register instead) -------------------
 if [ -n "${LOCKBOX_SEED:-}" ]; then
   log "Seeding tenants"
-  ./scripts/seed-tenant.sh "$VAULT_IMG" "$LOCKBOX_SEED"
+  ./scripts/seed-tenant.sh "$VAULT_REF" "$LOCKBOX_SEED"
 fi
 
 # --- 5. Smoke test ----------------------------------------------------------------------
