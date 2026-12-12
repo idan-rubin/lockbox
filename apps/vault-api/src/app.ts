@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { apiError, LockboxErrorCode } from '@lockbox/types';
 import Fastify, { type FastifyRequest } from 'fastify';
+import type { Redis } from 'ioredis';
 import {
   hasZodFastifySchemaValidationErrors,
   isResponseSerializationError,
@@ -38,6 +39,7 @@ export interface BuildAppOptions {
   audit?: AuditStore;
   revocations?: SessionRevocationStore;
   clock?: Clock;
+  rateLimitRedis?: Redis;
 }
 
 declare module 'fastify' {

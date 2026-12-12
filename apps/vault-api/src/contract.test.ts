@@ -7,6 +7,8 @@ import type {
   RevealCardDetailsResponse,
   TokenizeResponse,
 } from '@lockbox/types';
+import type { Redis } from 'ioredis';
+import RedisMock from 'ioredis-mock';
 import { describe, expect, it } from 'vitest';
 import { InMemoryAuditStore } from './audit/store.js';
 import {
@@ -390,6 +392,46 @@ describe('vault-api contract', () => {
     expect(limited.statusCode).toBe(429);
     expect(limited.json<ApiError>().error.code).toBe('rate_limited');
     expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    await app.close();
+  });
+
+  it('does not let failed reveal attempts block a different reveal token', async () => {
+    const { app, mandateId } = await setupRevealableCard();
+    const { reveal_token } = (
+      await requestRevealToken(app, mandateId)
+    ).json<RequestRevealTokenResponse>();
+    for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token');
+    expect((await reveal(app, 'not-a-real-token')).statusCode).toBe(429);
+    expect((await reveal(app, reveal_token)).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('shares rate-limit counters across instances through Redis', async () => {
+    const redis = new RedisMock();
+    const overrides = { options: { rateLimitRedis: redis } };
+    const first = await buildTestApp(makeClock(), new InMemoryAuditStore(), overrides);
+    const second = await buildTestApp(makeClock(), new InMemoryAuditStore(), overrides);
+    for (let i = 0; i < 10; i++) await reveal(first.app, 'not-a-real-token');
+    const limited = await reveal(second.app, 'not-a-real-token');
+    expect(limited.statusCode).toBe(429);
+    await first.app.close();
+    await second.app.close();
+    await redis.flushall();
+  });
+
+  it('refuses requests when the rate-limit store is down but keeps the liveness probe up', async () => {
+    const unavailable = {
+      defineCommand: () => undefined,
+      rateLimit: (...args: unknown[]) => {
+        const callback = args[args.length - 1] as (err: Error) => void;
+        callback(new Error('rate-limit store unavailable'));
+      },
+    } as unknown as Redis;
+    const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
+      options: { rateLimitRedis: unavailable },
+    });
+    expect((await reveal(app, 'not-a-real-token')).statusCode).toBe(500);
+    expect((await app.inject({ method: 'GET', url: '/healthz' })).statusCode).toBe(200);
     await app.close();
   });
 

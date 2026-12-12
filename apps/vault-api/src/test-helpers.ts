@@ -1,6 +1,6 @@
 import { type AuditStore, InMemoryAuditStore } from './audit/store.js';
 import { hashSecret } from './auth/keys.js';
-import { buildApp } from './app.js';
+import { buildApp, type BuildAppOptions } from './app.js';
 import { loadConfig } from './config.js';
 import { InMemoryCvvStore } from './cvv/store.js';
 import { InMemoryStore } from './store/memory.js';
@@ -29,9 +29,15 @@ export function makeClock(startMs = Date.UTC(2030, 0, 1, 12, 0, 0)): TestClock {
   };
 }
 
+export interface TestAppOverrides {
+  env?: NodeJS.ProcessEnv;
+  options?: Partial<Omit<BuildAppOptions, 'config'>>;
+}
+
 export async function buildTestApp(
   clock: TestClock = makeClock(),
   audit: AuditStore = new InMemoryAuditStore(),
+  overrides: TestAppOverrides = {},
 ) {
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -40,11 +46,19 @@ export async function buildTestApp(
     LOCKBOX_KMS_SECRET: 'test-secret',
     LOCKBOX_CVV_TTL_MINUTES: '60',
     LOCKBOX_REVEAL_TOKEN_TTL_SECONDS: '300',
+    ...overrides.env,
   });
 
   const store = new InMemoryStore();
   const cvv = new InMemoryCvvStore();
-  const built = await buildApp({ config, store, cvv, audit, clock: clock.now });
+  const built = await buildApp({
+    config,
+    store,
+    cvv,
+    audit,
+    clock: clock.now,
+    ...overrides.options,
+  });
 
   await store.insertApiKey({
     id: 'k-secret',

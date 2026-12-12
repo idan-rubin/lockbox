@@ -13,6 +13,14 @@ const prodBase = {
   LOCKBOX_VAULT_TOKEN: 'real-token',
   LOCKBOX_IFRAME_ORIGIN: 'https://fields.example',
   LOCKBOX_FRAME_ANCESTORS: 'https://app.example',
+  LOCKBOX_TRUST_PROXY: '10.42.0.0/16',
+} as const;
+
+const persistentDev = {
+  NODE_ENV: 'development',
+  DATABASE_URL: 'postgres://u:p@db:5432/lockbox',
+  LOCKBOX_SESSION_SECRET: 's'.repeat(32),
+  LOCKBOX_KMS_SECRET: 'k'.repeat(32),
 } as const;
 
 describe('loadConfig', () => {
@@ -77,5 +85,28 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...prodBase, LOCKBOX_CORS_ORIGINS: 'http://evil.example' })).toThrow(
       /origin/,
     );
+  });
+
+  it('requires NODE_ENV to be set explicitly', () => {
+    expect(() => loadConfig({ ...devKms })).toThrow(/NODE_ENV/);
+  });
+
+  it('refuses the local KMS with a database unless explicitly allowed for development', () => {
+    expect(() => loadConfig({ ...persistentDev })).toThrow(/LOCKBOX_ALLOW_LOCAL_KMS/);
+    expect(() => loadConfig({ ...persistentDev, LOCKBOX_ALLOW_LOCAL_KMS: 'true' })).not.toThrow();
+  });
+
+  it('refuses the local KMS override in production', () => {
+    expect(() => loadConfig({ ...prodBase, LOCKBOX_ALLOW_LOCAL_KMS: 'true' })).toThrow(
+      /LOCKBOX_ALLOW_LOCAL_KMS/,
+    );
+  });
+
+  it('requires an explicit trusted proxy list in production', () => {
+    for (const value of [undefined, 'true', '2', '0.0.0.0/0']) {
+      expect(() => loadConfig({ ...prodBase, LOCKBOX_TRUST_PROXY: value })).toThrow(
+        /LOCKBOX_TRUST_PROXY/,
+      );
+    }
   });
 });
