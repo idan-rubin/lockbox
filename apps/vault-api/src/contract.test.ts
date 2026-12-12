@@ -406,6 +406,18 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
+  it.fails('counts one reveal token against one limit however its header is written', async () => {
+    const { app } = await buildTestApp();
+    for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token');
+    const reformatted = await app.inject({
+      method: 'GET',
+      url: '/api/v2/wallet/reveal_card_details',
+      headers: { authorization: 'bearer   not-a-real-token', 'x-user-id': USER_ID },
+    });
+    expect(reformatted.statusCode).toBe(429);
+    await app.close();
+  });
+
   it('shares rate-limit counters across instances through Redis', async () => {
     const redis = new RedisMock();
     const overrides = { options: { rateLimitRedis: redis } };

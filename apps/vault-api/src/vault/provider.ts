@@ -38,3 +38,25 @@ export interface VaultProvider {
   delete(input: DeleteInput): Promise<void>;
   health(): Promise<{ ok: boolean }>;
 }
+
+/** How a stored reference relates to the keys this vault is configured with. */
+export type KeyState = 'current' | 'previous' | 'unknown';
+
+/** The key a stored reference names. `id` is null when the reference cannot be read. */
+export interface WrappingKey {
+  id: string | null;
+  state: KeyState;
+}
+
+/** A provider whose stored references can be moved from a previous key to the current one. */
+export interface RewrappableVault {
+  wrappingKey(vaultRef: string): WrappingKey;
+  /** Checks that a reference still decrypts with a configured key. Returns no plaintext. */
+  verify(input: RevealInput): Promise<void>;
+  /** Wraps the reference's data key under the current key. The ciphertext is left as it is. */
+  rewrap(vaultRef: string): Promise<{ vaultRef: string }>;
+}
+
+export function isRewrappable(vault: VaultProvider): vault is VaultProvider & RewrappableVault {
+  return 'rewrap' in vault;
+}

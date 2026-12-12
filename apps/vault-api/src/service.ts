@@ -18,10 +18,8 @@ import type { Clock } from './clock.js';
 import { cvvKey, type CvvStore } from './cvv/store.js';
 import { Errors } from './errors.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord, Store } from './store/types.js';
+import { cvvAad, panAad } from './vault/aad.js';
 import type { VaultProvider } from './vault/provider.js';
-
-const panAad = (tenantId: string, cardId: string) => `${tenantId}:${cardId}:pan`;
-const cvvAad = (tenantId: string, cardId: string) => `${tenantId}:${cardId}:cvv`;
 
 /** Caller context captured for the audit trail (never contains cardholder data). */
 export interface RequestContext {

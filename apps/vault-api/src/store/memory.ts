@@ -1,4 +1,11 @@
-import type { ApiKeyRecord, CardRecord, MandateRecord, RevealTokenRecord, Store } from './types.js';
+import type {
+  ApiKeyRecord,
+  CardRecord,
+  CardVaultRef,
+  MandateRecord,
+  RevealTokenRecord,
+  Store,
+} from './types.js';
 
 /**
  * In-memory store for development, tests, and CI. Single-threaded JS gives us trivially
@@ -76,6 +83,19 @@ export class InMemoryStore implements Store {
     card.vaultRef = '';
     card.updatedAt = new Date();
     return Promise.resolve(true);
+  }
+
+  listCardVaultRefs(_afterId: string | null, _limit: number): Promise<CardVaultRef[]> {
+    return Promise.reject(new Error('not implemented'));
+  }
+
+  replaceCardVaultRef(
+    _tenantId: string,
+    _cardId: string,
+    _from: string,
+    _to: string,
+  ): Promise<boolean> {
+    return Promise.reject(new Error('not implemented'));
   }
 
   insertMandate(mandate: MandateRecord): Promise<void> {

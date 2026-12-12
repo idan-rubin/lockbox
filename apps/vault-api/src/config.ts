@@ -42,6 +42,9 @@ const configSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  // The local key that wrapped cards before a move to another KMS. It only ever unwraps.
+  LOCKBOX_KMS_PREVIOUS_KEY_ID: z.string().optional(),
+  LOCKBOX_KMS_PREVIOUS_SECRET: z.string().optional(),
   LOCKBOX_TRANSIT_ADDR: z.string().optional(),
   LOCKBOX_TRANSIT_TOKEN: z.string().optional(),
   LOCKBOX_TRANSIT_KEY_NAME: z.string().default('lockbox'),

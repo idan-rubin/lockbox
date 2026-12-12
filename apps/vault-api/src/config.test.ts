@@ -102,6 +102,42 @@ describe('loadConfig', () => {
     );
   });
 
+  it.fails('requires the previous key id and secret together', () => {
+    const base = { NODE_ENV: 'test', ...devKms };
+    expect(() => loadConfig({ ...base, LOCKBOX_KMS_PREVIOUS_KEY_ID: 'old' })).toThrow(
+      /LOCKBOX_KMS_PREVIOUS_SECRET/,
+    );
+    expect(() => loadConfig({ ...base, LOCKBOX_KMS_PREVIOUS_SECRET: 'old-secret' })).toThrow(
+      /LOCKBOX_KMS_PREVIOUS_KEY_ID/,
+    );
+  });
+
+  it.fails('refuses a previous key that shares its id with the current local key', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'test',
+        ...devKms,
+        LOCKBOX_KMS_KEY_ID: 'same',
+        LOCKBOX_KMS_PREVIOUS_KEY_ID: 'same',
+        LOCKBOX_KMS_PREVIOUS_SECRET: 'old-secret',
+      }),
+    ).toThrow(/LOCKBOX_KMS_PREVIOUS_KEY_ID/);
+  });
+
+  it('accepts a previous local key beside transit in production', () => {
+    expect(() =>
+      loadConfig({
+        ...prodBase,
+        LOCKBOX_VAULT_PROVIDER: 'envelope',
+        LOCKBOX_KMS: 'transit',
+        LOCKBOX_TRANSIT_ADDR: 'https://transit.example',
+        LOCKBOX_TRANSIT_TOKEN: 'real-transit-token',
+        LOCKBOX_KMS_PREVIOUS_KEY_ID: 'local-dev',
+        LOCKBOX_KMS_PREVIOUS_SECRET: 'the-secret-that-wrapped-existing-cards',
+      }),
+    ).not.toThrow();
+  });
+
   it('requires an explicit trusted proxy list in production', () => {
     for (const value of [undefined, 'true', '2', '0.0.0.0/0']) {
       expect(() => loadConfig({ ...prodBase, LOCKBOX_TRUST_PROXY: value })).toThrow(

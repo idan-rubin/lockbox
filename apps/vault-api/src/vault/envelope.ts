@@ -1,6 +1,13 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { Kms } from '../crypto/kms.js';
-import type { DeleteInput, RevealInput, StoreInput, VaultProvider } from './provider.js';
+import type {
+  DeleteInput,
+  RevealInput,
+  RewrappableVault,
+  StoreInput,
+  VaultProvider,
+  WrappingKey,
+} from './provider.js';
 
 const VERSION = 1;
 const IV_LEN = 12;
@@ -44,10 +51,13 @@ function deserialize(vaultRef: string): Bundle {
  * `vaultRef` is self-contained ciphertext — the plaintext never lives at rest in our DB,
  * and crypto-shredding a record (dropping the row) makes it unrecoverable.
  */
-export class EnvelopeVaultProvider implements VaultProvider {
+export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
   readonly name = 'envelope';
 
-  constructor(private readonly kms: Kms) {}
+  constructor(
+    private readonly kms: Kms,
+    _previous: readonly Kms[] = [],
+  ) {}
 
   async store(input: StoreInput): Promise<{ vaultRef: string }> {
     if (!input.aad) throw new Error('AAD is required for envelope encryption');
@@ -90,6 +100,18 @@ export class EnvelopeVaultProvider implements VaultProvider {
       decipher.final(),
     ]);
     return { value: plaintext.toString('utf8') };
+  }
+
+  wrappingKey(_vaultRef: string): WrappingKey {
+    throw new Error('not implemented');
+  }
+
+  verify(_input: RevealInput): Promise<void> {
+    return Promise.reject(new Error('not implemented'));
+  }
+
+  rewrap(_vaultRef: string): Promise<{ vaultRef: string }> {
+    return Promise.reject(new Error('not implemented'));
   }
 
   delete(_input: DeleteInput): Promise<void> {

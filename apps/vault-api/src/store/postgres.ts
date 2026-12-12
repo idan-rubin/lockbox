@@ -5,6 +5,7 @@ import type {
   ApiKeyKind,
   ApiKeyRecord,
   CardRecord,
+  CardVaultRef,
   MandateRecord,
   RevealTokenRecord,
   Store,
@@ -115,6 +116,19 @@ export class PostgresStore implements Store {
       )
       .returning({ id: cards.id });
     return updated.length > 0;
+  }
+
+  listCardVaultRefs(_afterId: string | null, _limit: number): Promise<CardVaultRef[]> {
+    return Promise.reject(new Error('not implemented'));
+  }
+
+  replaceCardVaultRef(
+    _tenantId: string,
+    _cardId: string,
+    _from: string,
+    _to: string,
+  ): Promise<boolean> {
+    return Promise.reject(new Error('not implemented'));
   }
 
   async insertMandate(mandate: MandateRecord): Promise<void> {

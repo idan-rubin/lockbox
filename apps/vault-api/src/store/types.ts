@@ -30,6 +30,13 @@ export interface CardRecord {
   updatedAt: Date;
 }
 
+/** A stored card's vault reference, as key maintenance reads it. */
+export interface CardVaultRef {
+  id: string;
+  tenantId: string;
+  vaultRef: string;
+}
+
 export interface MandateRecord {
   id: string;
   tenantId: string;
@@ -75,6 +82,10 @@ export interface Store {
   setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void>;
   /** Soft-delete + crypto-shred a card: mark inactive and clear the stored vault reference. */
   deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
+  /** Key maintenance only: every tenant's cards that still hold a vault reference, by id. */
+  listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]>;
+  /** Swap a card's vault reference, only while it still holds `from`. */
+  replaceCardVaultRef(tenantId: string, cardId: string, from: string, to: string): Promise<boolean>;
 
   insertMandate(mandate: MandateRecord): Promise<void>;
   getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;
