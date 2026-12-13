@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1000" height="224" viewBox="0 0 1000 224" role="img" aria-labelledby="title">
+  <title id="title">Lockbox</title>
+  <defs>
+    <radialGradient id="night" cx=".76" cy=".5" r=".72">
+      <stop stop-color="#154c52"/>
+      <stop offset=".5" stop-color="#0c2533"/>
+      <stop offset="1" stop-color="#091522"/>
+    </radialGradient>
+    <linearGradient id="mint" x1=".1" y1="0" x2=".9" y2="1">
+      <stop stop-color="#c8ffe1"/>
+      <stop offset=".48" stop-color="#6cebc8"/>
+      <stop offset="1" stop-color="#10a8a6"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#33646e"/>
+      <stop offset="1" stop-color="#071724"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2=".5">
+      <stop stop-color="#ddfff6"/>
+      <stop offset="1" stop-color="#66c9c5"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#8bffec" opacity=".2"/>
+    </pattern>
+    <path id="orbit" d="M432 252C600 252 575 58 772 79S947 77 1034 -47"/>
+    <g id="orbits" fill="none" stroke="#6af6d1" stroke-width="1">
+      <use xlink:href="#orbit"/>
+      <use xlink:href="#orbit" y="9"/>
+      <use xlink:href="#orbit" y="18"/>
+      <use xlink:href="#orbit" y="27"/>
+      <use xlink:href="#orbit" y="36"/>
+      <use xlink:href="#orbit" y="45"/>
+    </g>
+    <g id="four">
+      <circle r="3.4"/><circle cx="12" r="3.4"/>
+      <circle cx="24" r="3.4"/><circle cx="36" r="3.4"/>
+    </g>
+    <clipPath id="frame"><rect width="1000" height="224" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1000" height="224" fill="url(#night)"/>
+    <rect x="430" width="570" height="224" fill="url(#dots)"/>
+    <use xlink:href="#orbits" y="-75" opacity=".12"/>
+    <use xlink:href="#orbits" y="-21" opacity=".23"/>
+    <use xlink:href="#orbits" y="33" opacity=".13"/>
+    <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+      <text x="60" y="123" fill="#f6fcff" font-size="92" font-weight="700" letter-spacing="-3">Lockbox</text>
+      <text x="65" y="167" fill="#96f2dc" font-size="26" font-weight="500" letter-spacing=".1">Self-hosted card vault</text>
+    </g>
+    <g transform="translate(688 21) rotate(12)">
+      <rect width="218" height="132" rx="15" fill="url(#steel)" stroke="#579eaa" stroke-width="1.4"/>
+      <path d="M1 25h216v26H1z" fill="#081e2d"/>
+      <path d="M1 25h216" stroke="#78b4bb" stroke-opacity=".5"/>
+    </g>
+    <g transform="translate(601 65) rotate(-11)">
+      <rect y="5" width="232" height="144" rx="16" fill="#107d7c"/>
+      <rect width="232" height="144" rx="16" fill="url(#mint)" stroke="#d6fff6" stroke-width="1.6"/>
+      <path d="M65 143Q114 55 230 42v84q0 17-16 17" fill="#008587" opacity=".17"/>
+      <path d="M95 143Q140 69 231 64v63q0 16-16 16" fill="#066970" opacity=".14"/>
+      <rect x="24" y="27" width="40" height="30" rx="6" fill="#effedc" stroke="#468d7f"/>
+      <path d="M37 27v9l-4 3H24m40 0h-9l-4-3v-9M37 57v-9l-4-3h-9m40 0h-9l-4 3v9M37 36h14v12H37z"
+            fill="none" stroke="#468d7f"/>
+      <path d="M193 25q10 13 0 26m-5-22q7 9 0 18m-5-14q4 5 0 10"
+            stroke="#145465" stroke-width="2.7" stroke-linecap="round" fill="none"/>
+      <g fill="#134e56" transform="translate(27 93)">
+        <use xlink:href="#four"/><use xlink:href="#four" x="58"/><use xlink:href="#four" x="116"/>
+        <path d="M-2 24h54m11 0h28" stroke="#155965" stroke-width="5" stroke-linecap="round" opacity=".6"/>
+      </g>
+    </g>
+    <g transform="translate(825 139)">
+      <path d="M-24 1v-21a24 24 0 0 1 48 0V1" stroke="#0c4147" stroke-width="17" fill="none"/>
+      <path d="M-24 1v-22a24 24 0 0 1 48 0V1" stroke="url(#edge)" stroke-width="11" fill="none"/>
+      <rect x="-44" y="-8" width="88" height="68" rx="13" fill="#061723"/>
+      <rect x="-44" y="-13" width="88" height="68" rx="13" fill="url(#steel)" stroke="url(#edge)" stroke-width="2"/>
+      <path d="M-4 22a9 9 0 1 1 8 0l2 13H-6z" fill="#89f8da"/>
+    </g>
+  </g>
+</svg>
