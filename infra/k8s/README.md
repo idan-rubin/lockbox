@@ -42,16 +42,23 @@ before changing a running vault.
 
 ### Switch to the v1 API
 
-When upgrading from 0.1.x, replace `/api/v2/` with `/api/v1/` in backend calls, proxies,
-and smoke tests. Check all six [public routes](../../API.md#public-api). Build your
-frontend with wallet SDK 0.2.0. Keep the vault base URL
-and `/api/iframe/` paths unchanged. The path change requires no data migration.
+**Do not point the 0.2.0 vault at a 0.1.0 database.** The new PostgreSQL schema
+requires `reveal_tokens.key_id` and has no in-place upgrade from 0.1.0. Preserve
+the old database and its encryption keys. If you need existing data, plan and
+verify a separate transfer before switching. For a fresh start, provision an
+empty database and issue new tenant keys after initialization.
 
-Pause new checkouts and let in-flight requests finish. Deploy both images and all
-clients together. Old clients and new vaults (or the reverse) return 404 on public
+Replace `/api/v2/` with `/api/v1/` in backend calls, proxies and smoke tests.
+Check all six [public routes](../../API.md#public-api). Build your frontend with
+wallet SDK 0.2.0. Keep the vault base URL and `/api/iframe/` paths unchanged.
+
+Pause new checkouts and let in-flight requests finish. Follow the steps to
+[stop the vault](#when-to-stop-the-vault) before changing databases. Switch
+both images and all clients together. Mismatched versions return 404 on public
 API calls. Reload open checkout pages, then verify session creation, saved-card
-listing and session revocation before resuming traffic. If you roll back, restore
-the matching clients and images together.
+listing and session revocation before resuming traffic. A rollback requires the
+matching clients, images, database and keys. Reconcile any writes made after
+the switch before returning to the original database.
 
 ### Configure hosted fields
 
@@ -160,6 +167,18 @@ inspect the draft and both registry packages. Delete an incomplete draft and
 retry only after confirming that no image tags were pushed for that version.
 If any tags were pushed, keep the draft for investigation and use a new patch
 version for the next release.
+
+### Publish the wallet SDK
+
+Before the first wallet release, protect `main`, restrict creation of `wallet-v*` tags
+to release administrators, and block updates and deletion. In GitHub, create the
+`wallet-release` environment, restrict it to those tags and add required reviewers.
+Use a separate reviewer and enable **Prevent self-review** where possible.
+
+Wait for the push workflow on `main` to pass. Tag that exact commit with
+`wallet-vX.Y.Z`, using the version in `packages/wallet/package.json`. Review the build
+and approve the deployment. Publishing requires a recorded approval for this run.
+If you tagged before CI finished, rerun the original release workflow after CI passes.
 
 ## Local stack
 
@@ -403,35 +422,12 @@ While it runs, the deploy writes the image digests and the settings hash into
 `infra/k8s/overlays/prod/kustomization.yaml` and `config-hash.yaml` beside it. It restores
 both files afterwards.
 
-The first rollout of this release does the following to a vault that already runs:
-
-- The first new pod applies the database migrations before it listens. They give every
-  tenant that already has keys a row with status `active`, so existing tenants keep working
-  (`apps/vault-api/drizzle/0006_api_key_lifecycle.sql`), and build seven indexes that the
-  purge uses (`0005_purge_indexes.sql`), all in one transaction. While the migrations run,
-  writes to `cards`, `mandates` and `reveal_tokens` wait, and so does every statement on
-  `reveal_events`, which `0004_audit_events.sql` alters first in the same transaction. The deploy waits
-  240 seconds for the rollout and then stops. A pod has 300 seconds to start: when the
-  migrations take longer, the pod is restarted and they begin again.
-- On a large database, build the indexes before the deploy. Run each statement of
-  `0005_purge_indexes.sql` by hand as `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, with the
-  names, columns and condition of that file. Then check that this query returns no row. An
-  index it lists did not finish: drop it and build it again.
-
-  ```sql
-  SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
-  ```
-
-- Start the rollout only when no backup (`pg_dump`) and no long transaction is open on the
-  database. A migration statement waits at most 10 seconds for a lock. After that the start
-  stops with a lock timeout (PostgreSQL code `55P03`) and the pod starts again.
-- Open browser sessions end at the upgrade because the session token format changed. The
-  two releases refuse each other's tokens, so [stop the vault](#when-to-stop-the-vault)
-  before upgrading. Browsers get a new session from the host application as usual.
-- `LOCKBOX_SEED` is checked more strictly: the tenant id must be a UUID and each key at least
-  32 characters. A seed from before with a shorter key stops the deploy at the seeding step,
-  which runs after the rollout. Take that entry out of `LOCKBOX_SEED` and deploy again. A key
-  that is already stored keeps working without its entry.
+The vault initializes an empty PostgreSQL database from
+`apps/vault-api/drizzle/0000_init.sql` on first start. Later starts reuse the schema and data.
+The pre-release database layout has been replaced. For a development reset, provision
+an empty database, point `DATABASE_URL` at it, start the vault and issue new tenant keys.
+Keep the previous database separate if you need its data. Startup never drops tables
+or imports the old schema. Each reveal token now requires an issuing key.
 
 If a deploy stops partway, fix the cause and run it again. A pod that restarts after the
 secret changes but before the rollout reads the new settings with the old image.
@@ -481,6 +477,10 @@ If the deploy fails before that point, the vault stays at zero replicas until yo
 or restore the previous settings and scale it back up.
 
 ### Before the first deploy over a vault that already stores cards
+
+This checklist applies to an existing vault on the current database schema. If you have
+cards in a 0.1.0 or earlier database without `reveal_tokens.key_id`, stop here. Keep that database
+and its encryption keys until you have a separate data transfer plan.
 
 **Do not deploy this release to production before you have done this section.** The
 production overlay wraps cards with Vault Transit and expects Redis over TLS with a
@@ -754,12 +754,13 @@ kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>
   ([Network policies](#network-policies)).
 - `rotate-key --key-id <uuid> [--overlap-hours <n>]` issues a replacement with the same
   tenant, mode and address ranges and lets the old key expire after the overlap, 24 hours by
-  default. A reveal token issued just before the old key expires can still be used until it
-  expires itself (`LOCKBOX_REVEAL_TOKEN_TTL_SECONDS`, default 300).
+  default. A reveal token's `expires_at` is an upper bound. The token stops working
+  earlier if its issuing key expires or is revoked.
 - `list-keys --tenant <uuid>` lists the keys of a tenant.
 - `revoke-key --key-id <uuid>` revokes a key. A revoked key gets `401 Invalid API key`. The
   command also ends the tenant's reveal tokens that are still open and reports their number
-  as `revealTokensEnded` in its line of JSON.
+  as `revealTokensEnded` in its line of JSON. A pending request using the revoked key
+  cannot create a token after this sweep.
 - `set-tenant-status --tenant <uuid> --status active|suspended` suspends a tenant or makes
   it active again. A tenant that is not `active` gets `403 Tenant is not active`, and its
   reveal tokens are refused until it is active again.

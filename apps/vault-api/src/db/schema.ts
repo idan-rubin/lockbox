@@ -100,11 +100,14 @@ export const mandates = pgTable(
   (t) => [index('mandates_created_idx').on(t.createdAt), index('mandates_card_idx').on(t.cardId)],
 );
 
-/** Single-use card-reveal tokens. Stored hashed; bound to (tenant, user, mandate, card). */
+/** Single-use reveal tokens are tied to the secret key that authorized their issue. */
 export const revealTokens = pgTable(
   'reveal_tokens',
   {
     tokenHash: text('token_hash').primaryKey(),
+    keyId: uuid('key_id')
+      .notNull()
+      .references(() => apiKeys.id),
     tenantId: uuid('tenant_id').notNull(),
     userId: text('user_id').notNull(),
     mandateId: uuid('mandate_id')
@@ -152,7 +155,7 @@ export const revealEvents = pgTable(
     requesterIp: text('requester_ip'),
     requestId: text('request_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    /** The user id the caller presented. */
+    /** A verified match to the bound user. Never an unverified header. */
     presentedUserId: text('presented_user_id'),
     /** Who acted: 'key:<api key id>', 'session:<session id>', 'admin-cli' or 'system'. */
     actor: text('actor'),

@@ -1,4 +1,8 @@
-import Fastify, { type FastifyBaseLogger, type FastifyServerOptions } from 'fastify';
+import Fastify, {
+  type FastifyBaseLogger,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from 'fastify';
 import { type Clock, systemClock } from './clock.js';
 import type { Config } from './config.js';
 import { databaseErrorCode, errorType, isConnectionError, isQueryError } from './errors.js';
@@ -16,6 +20,8 @@ const SENSITIVE_KEYS = [
   'reveal_token',
   'reveal_token_hash',
   'client_token',
+  'userId',
+  'presentedUserId',
   'vaultRef',
   'value',
 ];
@@ -27,6 +33,7 @@ export const REDACT_PATHS = [
   'req.headers["x-api-key"]',
   'req.headers["x-public-key"]',
   'req.headers["x-lockbox-session"]',
+  'req.headers["x-user-id"]',
   'req.headers.authorization',
 ];
 
@@ -100,8 +107,12 @@ export function buildLoggerOptions(config: Config): FastifyServerOptions['logger
   return {
     level: config.LOG_LEVEL,
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
-    // Fastify's types want a message on every serialized error. A failed query has none.
-    serializers: { err: serializeError as (err: unknown) => SerializedError & { message: string } },
+    serializers: {
+      // Use the registered route pattern. The raw URL, host and headers are caller supplied.
+      req: (req: FastifyRequest) => ({ method: req.method, url: req.routeOptions?.url }),
+      // Fastify's types want a message on every serialized error. A failed query has none.
+      err: serializeError as (err: unknown) => SerializedError & { message: string },
+    },
     transport: config.LOG_PRETTY ? { target: 'pino-pretty' } : undefined,
   };
 }

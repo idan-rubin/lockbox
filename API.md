@@ -15,8 +15,8 @@ existing installations. The previous public paths return HTTP 404.
 
 Keep tenant keys and reveal tokens on the backend. The backend authenticates the
 customer and checks their approval before creating a mandate. Derive the user ID
-from the signed-in account. Lockbox accepts IDs up to 128 characters without spaces
-or control characters. A public key cannot authenticate a request.
+from the signed-in account. Use a stable, opaque identifier without personal data.
+Lockbox accepts IDs up to 128 characters without spaces or control characters. A public key cannot authenticate a request.
 
 Send JSON bodies with `Content-Type: application/json`. For requests without a
 body, omit that header. Successful calls below return HTTP 200 and JSON.
@@ -79,6 +79,7 @@ The response contains `mandate_id`, `request_id` and `created_at`. Keep
 
 Send `{"mandate_id":"<mandate UUID>"}` to the token endpoint. Lockbox returns
 `reveal_token` and `expires_at`. The default token lifetime is five minutes.
+The token stops working earlier if its issuing key expires or is revoked.
 If the vault returns `cvv_expired`, collect a new CVV with the hosted fields
 before retrying.
 

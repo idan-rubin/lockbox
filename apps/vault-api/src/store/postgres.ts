@@ -1,3 +1,4 @@
+import type { Clock } from '../clock.js';
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import {
@@ -9,7 +10,7 @@ import {
   tenants,
 } from '../db/schema.js';
 import { databaseErrorCode } from '../errors.js';
-import { adminAudit, type AdminChange, type PendingAdminAudit } from './types.js';
+import { adminAudit, type AdminChange, type PendingAdminAudit, revealKeyRefusal } from './types.js';
 import type {
   AdminChangeResult,
   ApiKeyKind,
@@ -18,6 +19,7 @@ import type {
   CardVaultRef,
   MandateRecord,
   NewApiKey,
+  RevealTokenInsertResult,
   RevealTokenRecord,
   Store,
   TenantStatus,
@@ -140,28 +142,31 @@ export class PostgresStore implements Store {
   }
 
   async applyAdminChange(change: AdminChange, at: Date): Promise<AdminChangeResult> {
-    return this.db.transaction(async (tx) => {
-      // Only the transaction that changes the row creates an event, even with concurrent retries.
-      const [updated] =
-        change.event === 'api_key_revoked'
-          ? await tx
-              .update(apiKeys)
-              .set({ revokedAt: at })
-              .where(and(eq(apiKeys.id, change.keyId), isNull(apiKeys.revokedAt)))
-              .returning({ tenantId: apiKeys.tenantId })
-          : await tx
-              .update(tenants)
-              .set({ status: change.status })
-              .where(and(eq(tenants.id, change.tenantId), ne(tenants.status, change.status)))
-              .returning({ tenantId: tenants.id });
-      if (!updated) return { changed: false, revealTokensEnded: 0 };
-      await tx.insert(pendingAdminAudits).values(adminAudit(change, updated.tenantId, at));
-      const revealTokensEnded =
-        change.event === 'api_key_revoked' && change.expireTokens
-          ? await this.endOpenTokens(tx, updated.tenantId, at)
-          : 0;
-      return { changed: true, revealTokensEnded };
-    });
+    return this.db.transaction(
+      async (tx) => {
+        // Only the transaction that changes the row creates an event, even with concurrent retries.
+        const [updated] =
+          change.event === 'api_key_revoked'
+            ? await tx
+                .update(apiKeys)
+                .set({ revokedAt: at })
+                .where(and(eq(apiKeys.id, change.keyId), isNull(apiKeys.revokedAt)))
+                .returning({ tenantId: apiKeys.tenantId })
+            : await tx
+                .update(tenants)
+                .set({ status: change.status })
+                .where(and(eq(tenants.id, change.tenantId), ne(tenants.status, change.status)))
+                .returning({ tenantId: tenants.id });
+        if (!updated) return { changed: false, revealTokensEnded: 0 };
+        await tx.insert(pendingAdminAudits).values(adminAudit(change, updated.tenantId, at));
+        const revealTokensEnded =
+          change.event === 'api_key_revoked' && change.expireTokens
+            ? await this.endOpenTokens(tx, updated.tenantId, at)
+            : 0;
+        return { changed: true, revealTokensEnded };
+      },
+      { isolationLevel: 'read committed' },
+    );
   }
 
   async pendingAdminAudits(
@@ -326,14 +331,35 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
-  async insertRevealToken(token: RevealTokenRecord): Promise<boolean> {
+  // Take the key lock before touching the token, in the same order as revoke-key. FOR SHARE
+  // lets other mints proceed but conflicts with the update to revoked_at. If we win, the
+  // sweep sees the committed insert in its next READ COMMITTED statement. Otherwise the
+  // locking read sees the revocation. Hold the tenant status stable until the write, too.
+  private async lockRevealKey(tx: Pick<Database, 'select'>, token: RevealTokenRecord) {
+    const [row] = await tx
+      .select({ key: apiKeys, status: tenants.status })
+      .from(apiKeys)
+      .innerJoin(tenants, eq(tenants.id, apiKeys.tenantId))
+      .where(and(eq(apiKeys.id, token.keyId), eq(apiKeys.tenantId, token.tenantId)))
+      .for('share');
+    return row && withTenantStatus(row.key, row.status);
+  }
+
+  async insertRevealToken(
+    token: RevealTokenRecord,
+    clock: Clock,
+  ): Promise<RevealTokenInsertResult> {
     try {
-      await this.db.insert(revealTokens).values(token);
-      return true;
+      return await this.db.transaction(async (tx) => {
+        const key = await this.lockRevealKey(tx, token);
+        const refusal = revealKeyRefusal(key, token.tenantId, clock());
+        if (refusal) return refusal;
+        await tx.insert(revealTokens).values(token);
+        return 'inserted' as const;
+      });
     } catch (error) {
-      // The only foreign key on reveal_tokens is the mandate. A concurrent purge may
-      // have removed it after the service read it but before this insert took its lock.
-      if (databaseErrorCode(error) === '23503') return false;
+      // The key is locked, but retention can still have removed the mandate.
+      if (databaseErrorCode(error) === '23503') return 'mandate_not_found';
       throw error;
     }
   }
@@ -348,23 +374,30 @@ export class PostgresStore implements Store {
   }
 
   async consumeRevealToken(
-    tokenHash: string,
+    token: RevealTokenRecord,
     userId: string,
-    now: Date,
+    clock: Clock,
   ): Promise<RevealTokenRecord | null> {
-    const rows = await this.db
-      .update(revealTokens)
-      .set({ consumedAt: now })
-      .where(
-        and(
-          eq(revealTokens.tokenHash, tokenHash),
-          eq(revealTokens.userId, userId),
-          isNull(revealTokens.consumedAt),
-          gt(revealTokens.expiresAt, now),
-        ),
-      )
-      .returning();
-    return rows[0] ?? null;
+    return this.db.transaction(async (tx) => {
+      const key = await this.lockRevealKey(tx, token);
+      const now = clock();
+      if (revealKeyRefusal(key, token.tenantId, now)) return null;
+      const [row] = await tx
+        .update(revealTokens)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(revealTokens.tokenHash, token.tokenHash),
+            eq(revealTokens.keyId, token.keyId),
+            eq(revealTokens.tenantId, token.tenantId),
+            eq(revealTokens.userId, userId),
+            isNull(revealTokens.consumedAt),
+            gt(revealTokens.expiresAt, now),
+          ),
+        )
+        .returning();
+      return row ?? null;
+    });
   }
 
   expireRevealTokens(tenantId: string, at: Date): Promise<number> {

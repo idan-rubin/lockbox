@@ -1,3 +1,4 @@
+import type { Clock } from '../clock.js';
 export type ApiKeyKind = 'secret' | 'public';
 
 export type TenantStatus = 'active' | 'suspended';
@@ -104,6 +105,7 @@ export interface MandateRecord {
 
 export interface RevealTokenRecord {
   tokenHash: string;
+  keyId: string;
   tenantId: string;
   userId: string;
   mandateId: string;
@@ -112,6 +114,24 @@ export interface RevealTokenRecord {
   consumedAt: Date | null;
   createdAt: Date;
 }
+
+/** Recheck the key under the same lock as the token write. */
+export function revealKeyRefusal(
+  key:
+    | Pick<ApiKeyRecord, 'kind' | 'tenantId' | 'revokedAt' | 'expiresAt' | 'tenantStatus'>
+    | undefined,
+  tenantId: string,
+  now: Date,
+) {
+  if (!key || key.tenantId !== tenantId || key.kind !== 'secret') return 'invalid_api_key';
+  if (key.revokedAt !== null) return 'revoked_api_key';
+  if (key.expiresAt !== null && key.expiresAt <= now) return 'expired_api_key';
+  if (key.tenantStatus !== 'active') return 'tenant_not_active';
+  return null;
+}
+
+export type RevealTokenInsertResult =
+  'inserted' | 'mandate_not_found' | NonNullable<ReturnType<typeof revealKeyRefusal>>;
 
 /**
  * Persistence boundary. Implemented in-memory (dev/test) and over Postgres (prod).
@@ -164,14 +184,14 @@ export interface Store {
   getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;
   consumeMandate(tenantId: string, mandateId: string, now: Date): Promise<MandateRecord | null>;
 
-  /** False if retention removed the mandate before this token could be saved. */
-  insertRevealToken(token: RevealTokenRecord): Promise<boolean>;
+  /** Serialize the key check and insert with revocation and its sweep of open tokens. */
+  insertRevealToken(token: RevealTokenRecord, clock: Clock): Promise<RevealTokenInsertResult>;
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null>;
-  /** Atomically consume a single-use token bound to userId. Returns the row on success, else null. */
+  /** Atomically check the issuing key and consume the stored token bound to this user. */
   consumeRevealToken(
-    tokenHash: string,
+    token: RevealTokenRecord,
     userId: string,
-    now: Date,
+    clock: Clock,
   ): Promise<RevealTokenRecord | null>;
   /**
    * Ends the tenant's open reveal tokens at `at`: those that are not consumed and expire

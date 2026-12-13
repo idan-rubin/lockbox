@@ -21,5 +21,20 @@ export async function insertTestRevealToken(
     requestId: randomUUID(),
     createdAt: mandateCreatedAt,
   });
-  await store.insertRevealToken(token);
+  const result = await saveTestRevealToken(store, token);
+  if (result !== 'inserted') throw new Error(result);
+}
+
+/** Seed the issuing key when the test only supplies its id. */
+export async function saveTestRevealToken(store: Store, token: RevealTokenRecord) {
+  if (!(await store.findApiKeyById(token.keyId))) {
+    await store.insertApiKey({
+      id: token.keyId,
+      tenantId: token.tenantId,
+      kind: 'secret',
+      keyHash: randomUUID(),
+      mode: 'test',
+    });
+  }
+  return store.insertRevealToken(token, () => token.createdAt);
 }

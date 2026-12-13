@@ -31,7 +31,7 @@ describe('PostgresAuditStore', () => {
     expect(rows[0]).toMatchObject({
       tenantId: null,
       userId: null,
-      presentedUserId: USER_ID,
+      presentedUserId: null,
       mandateId: null,
       cardId: null,
       event: 'reveal_failed',

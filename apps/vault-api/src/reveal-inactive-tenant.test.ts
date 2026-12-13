@@ -18,7 +18,6 @@ import { cvvKey, InMemoryCvvStore } from './cvv/store.js';
 import type { Database } from './db/client.js';
 import * as schema from './db/schema.js';
 import { PostgresStore } from './store/postgres.js';
-import { insertTestRevealToken } from './store/test-tokens.js';
 import {
   createMandate,
   makeClock,
@@ -116,7 +115,7 @@ describe('reveal for a tenant that is not active', () => {
         reason: 'tenant_not_active',
         tenantId: TENANT_ID,
         userId: USER_ID,
-        presentedUserId: USER_ID,
+        presentedUserId: null,
         mandateId,
         cardId,
         tokenHashPrefix: tokenHashPrefix(hashRevealToken(token)),
@@ -189,30 +188,18 @@ describe('reveal for a tenant that is not active', () => {
       expect(res.json()).toEqual(INVALID_REVEAL_TOKEN);
     }
     expect(audit.events.map((e) => [e.event, e.reason, e.tenantId, e.presentedUserId])).toEqual([
-      ['reveal_failed', 'tenant_not_active', TENANT_ID, USER_ID],
-      ['reveal_failed', 'tenant_not_active', TENANT_ID, 'user-2'],
-      ['reveal_failed', 'tenant_not_active', TENANT_ID, USER_ID],
+      ['reveal_failed', 'tenant_not_active', TENANT_ID, null],
+      ['reveal_failed', 'tenant_not_active', TENANT_ID, null],
+      ['reveal_failed', 'tenant_not_active', TENANT_ID, null],
     ]);
     await app.close();
   });
 
   it('refuses the token of a tenant that has no row and leaves it unused', async () => {
-    const { app, store, audit, clock } = await setup();
-    const tenantId = 'tenant-without-a-row';
-    const token = 'token-of-a-tenant-without-a-row';
+    const { app, store, audit, token } = await setup();
     const tokenHash = hashRevealToken(token);
-    const now = clock.now();
-    await insertTestRevealToken(store, {
-      tokenHash,
-      tenantId,
-      userId: USER_ID,
-      mandateId: randomUUID(),
-      cardId: randomUUID(),
-      expiresAt: new Date(now.getTime() + 300_000),
-      consumedAt: null,
-      createdAt: now,
-    });
-    expect(await store.getTenantStatus(tenantId)).toBeNull();
+    const tenantId = TENANT_ID;
+    vi.spyOn(store, 'getTenantStatus').mockResolvedValueOnce(null);
     audit.events.length = 0;
 
     const refused = await reveal(app, token);

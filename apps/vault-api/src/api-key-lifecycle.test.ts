@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import type { LightMyRequestResponse } from 'fastify';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { runKeyCommand } from './admin/keys.js';
 import { buildApp } from './app.js';
 import { type AuditRecord, InMemoryAuditStore } from './audit/store.js';
@@ -342,6 +342,43 @@ describe('a session over HTTP, after its key or tenant changed', () => {
 });
 
 describe('a reveal token over HTTP, after the key that asked for it is revoked', () => {
+  it('refuses a mint when revocation commits between authentication and insertion', async () => {
+    const audit = new InMemoryAuditStore();
+    const { app, store, mandateId, clock } = await setupRevealableCard(makeClock(), audit);
+    const insert = store.insertRevealToken.bind(store);
+    const save = vi.spyOn(store, 'insertRevealToken').mockImplementationOnce(async (token) => {
+      await store.applyAdminChange(
+        { event: 'api_key_revoked', keyId: SECRET_KEY_ID, expireTokens: true },
+        clock.now(),
+      );
+      return insert(token, clock.now);
+    });
+
+    const response = await requestRevealToken(app, mandateId);
+    await app.close();
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual(INVALID_API_KEY);
+    expect(save).toHaveBeenCalledOnce();
+    expect(await store.getRevealToken(save.mock.calls[0]![0].tokenHash)).toBeNull();
+    expect(audit.events.some((event) => event.event === 'reveal_token_minted')).toBe(false);
+    expect(failureReasons(audit)).toEqual(['revoked_api_key']);
+  });
+
+  it('checks the issuing key at redemption even without a tenant-wide sweep', async () => {
+    const { app, store, mandateId, clock } = await setupRevealableCard();
+    const { reveal_token } = (
+      await requestRevealToken(app, mandateId)
+    ).json<RequestRevealTokenResponse>();
+    await store.revokeApiKey(SECRET_KEY_ID, clock.now());
+    const response = await reveal(app, reveal_token);
+    await app.close();
+    expect(response.statusCode).toBe(401);
+    expect(await store.getRevealToken(hashRevealToken(reveal_token))).toMatchObject({
+      keyId: SECRET_KEY_ID,
+      consumedAt: null,
+    });
+  });
+
   it('is refused with the answer an expired token gets', async () => {
     const audit = new InMemoryAuditStore();
     const clock = makeClock();

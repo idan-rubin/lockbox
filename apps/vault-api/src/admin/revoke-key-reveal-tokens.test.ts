@@ -30,6 +30,7 @@ async function harness(audit: AuditStore = new InMemoryAuditStore()) {
   const openToken = async (ofTenant: string = tenantId): Promise<RevealTokenRecord> => {
     const token: RevealTokenRecord = {
       tokenHash: randomUUID(),
+      keyId: randomUUID(),
       tenantId: ofTenant,
       userId: 'user-1',
       mandateId: randomUUID(),
