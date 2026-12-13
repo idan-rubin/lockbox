@@ -32,10 +32,10 @@
     "jiti": "^2.7.0",
     "lint-staged": "^17.7.0",
     "prettier": "^3.10.2",
+    "tsup": "catalog:",
     "turbo": "^2.11.14",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.75.0",
-    "typescript-native": "npm:typescript@7.0.2"
+    "typescript-eslint": "^8.75.0"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx,mjs,cjs}": [
