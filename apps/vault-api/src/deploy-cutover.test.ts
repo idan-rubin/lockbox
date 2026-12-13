@@ -6,20 +6,23 @@ import {
   appliedSecret,
   changedNothing,
   cleanup,
+  liveVault,
   sandbox,
 } from './deploy-sandbox.js';
 
 afterEach(cleanup);
 
+const live = liveVault();
 const session = {
-  DATABASE_URL: VALUES.prod.DATABASE_URL,
-  LOCKBOX_SESSION_SECRET: 'a'.repeat(64),
+  DATABASE_URL: live.DATABASE_URL,
+  LOCKBOX_SESSION_SECRET: live.LOCKBOX_SESSION_SECRET,
 };
-const live = { ...session, REDIS_URL: VALUES.prod.REDIS_URL };
+const withoutSigner = { DATABASE_URL: live.DATABASE_URL, REDIS_URL: live.REDIS_URL };
 const localKey = { ...live, LOCKBOX_KMS_SECRET: 'c'.repeat(64) };
 const oldRedis = { ...session, REDIS_URL: 'rediss://:pw@old-cache.example.test:6379' };
 const previous = 'b'.repeat(64);
 const stopped = { ...RUNNING.transit, STUB_REPLICAS: '0' };
+const rotate = { ...RUNNING.transit, LOCKBOX_SESSION_PREVIOUS_SECRET: previous };
 const external = { ...live, LOCKBOX_VAULT_PROVIDER: 'provider-backed' };
 
 function expectRefusal(held: Record<string, string>, settings: Values) {
@@ -54,6 +57,23 @@ describe('deploy.sh production cutovers', { timeout: 60_000 }, () => {
   it.each([
     { change: 'local KMS to Transit', held: localKey, running: RUNNING.local },
     { change: 'Redis server', held: { REDIS_URL: oldRedis.REDIS_URL }, running: RUNNING.transit },
+    {
+      change: 'database, even after the operator confirmed the copy',
+      held: { ...live, DATABASE_URL: VALUES.prod.DATABASE_URL.replace('db.', 'source.') },
+      running: { ...RUNNING.transit, LOCKBOX_DATABASE_MOVED: 'true' },
+    },
+    {
+      change: 'session token format',
+      held: live,
+      running: { ...RUNNING.transit, STUB_SESSION_FORMAT: '' },
+    },
+    {
+      change: 'current signer without a previous signer',
+      held: withoutSigner,
+      running: RUNNING.transit,
+    },
+    { change: 'current signer keeping the previous signer', held: withoutSigner, running: rotate },
+    { change: 'previous signer supplied separately', held: live, running: rotate },
   ])(
     'requires zero replicas and no remaining vault pods for a change of $change',
     ({ held, running }) => {
@@ -95,6 +115,52 @@ describe('deploy.sh production cutovers', { timeout: 60_000 }, () => {
     expect(run.status).toBe(0);
     expect(run.calls).not.toContain(' scale ');
     expect(box.secret()).toMatchObject(live);
+  });
+
+  it('stops before applying a stale signer if another operator rotated it during the builds', () => {
+    const box = sandbox();
+    box.liveSecret(live);
+    const rotated = 'r'.repeat(64);
+    const run = box.deploy('prod', { ...RUNNING.transit, STUB_ROTATED_SIGNER: rotated });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain('lockbox-secrets changed during the build');
+    expect(run.output).not.toContain(rotated);
+    expect(run.calls).not.toContain(' apply ');
+    expect(box.secret()).toEqual({ ...live, LOCKBOX_SESSION_SECRET: rotated });
+  });
+
+  it('marks the new token format on the pod template after a stopped upgrade', () => {
+    const box = sandbox();
+    box.liveSecret(live);
+
+    const run = box.deploy('prod', { ...stopped, STUB_SESSION_FORMAT: '' });
+
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain('index . "lockbox/session-format"');
+    expect(run.applied).toContain('lockbox/session-format: "kid-v1"');
+    expect(box.secret()).toMatchObject(live);
+  });
+
+  it('rotates a stopped vault, then rolls with the same signer through expiry of old sessions', () => {
+    const box = sandbox();
+    box.liveSecret(withoutSigner);
+
+    const rotated = box.deploy('prod', { ...rotate, STUB_REPLICAS: '0' });
+    expect(rotated.status).toBe(0);
+    const current = box.secret().LOCKBOX_SESSION_SECRET;
+    expect(current).toMatch(/^[0-9a-f]{64}$/);
+    expect(current).not.toBe(previous);
+    expect(box.secret()).toMatchObject({
+      ...withoutSigner,
+      LOCKBOX_SESSION_PREVIOUS_SECRET: previous,
+    });
+
+    const running = { ...RUNNING.transit, STUB_DRAIN_GET_FAIL: '1' };
+    expect(box.deploy('prod', { ...rotate, ...running }).status).toBe(0);
+    expect(box.secret().LOCKBOX_SESSION_SECRET).toBe(current);
+    expect(box.deploy('prod', running).status).toBe(0);
+    expect(box.secret().LOCKBOX_SESSION_SECRET).toBe(current);
+    expect(box.secret()).not.toHaveProperty('LOCKBOX_SESSION_PREVIOUS_SECRET');
   });
 
   it.each([

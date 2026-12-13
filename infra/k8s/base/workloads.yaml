@@ -3,6 +3,12 @@ kind: Namespace
 metadata:
   name: lockbox
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-api
+  namespace: lockbox
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,6 +26,7 @@ spec:
       labels:
         app: vault-api
     spec:
+      serviceAccountName: vault-api
       securityContext:
         runAsNonRoot: true
         # The node:26-slim "node" user is uid/gid 1000; pin it numerically so the kubelet
@@ -107,6 +114,7 @@ spec:
       labels:
         app: hosted-fields
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:

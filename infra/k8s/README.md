@@ -125,10 +125,11 @@ commands above generate both.
     deploy and the vault both refuse `LOCKBOX_TRANSIT_TOKEN` with this sign-in, and a deploy
     that moves to it takes the token out of `lockbox-secrets`.
 - With `LOCKBOX_TRANSIT_AUTH=kubernetes` the key service has to be set up for the sign-in, and
-  that is the operator's job. Bind the role to the service account of the vault pods, and
-  give it a policy that allows only encrypt and decrypt on the one Transit key
-  (`LOCKBOX_TRANSIT_KEY_NAME`, default `lockbox`). The manifests name no service account, so
-  the vault pods run as the `default` service account of the `lockbox` namespace. Besides
+  that is the operator's job. Before deploying, bind the role exclusively to service account
+  `vault-api` in namespace `lockbox`. Replace any existing binding to `default`. The manifests
+  create the dedicated account and disable token mounting for hosted fields. Give the role
+  a policy that allows only encrypt and decrypt on the one Transit key
+  (`LOCKBOX_TRANSIT_KEY_NAME`, default `lockbox`). Besides
   the sign-in, the vault calls only `transit/encrypt/<key name>` and
   `transit/decrypt/<key name>`.
 - `DATABASE_URL` must set `sslmode=verify-full`. The vault then checks the certificate and
@@ -173,8 +174,8 @@ commands above generate both.
 
   For the database alone there is a second way: mount the file in the same way and name it in
   `DATABASE_URL` as `sslrootcert=<path>`, beside `sslmode=verify-full`. On a vault that
-  already runs, that changes the address, so that one deploy needs
-  `LOCKBOX_DATABASE_MOVED=true`.
+  already runs, that changes the address. [Stop the vault](#when-to-stop-the-vault)
+  and set `LOCKBOX_DATABASE_MOVED=true` for that deploy.
 
 - The vault gives a database connection 10 seconds to open and a statement 15 seconds to
   finish. It applies its migrations when it starts, on a connection of their own that has no
@@ -251,8 +252,9 @@ does not start in production without the list.
    - with Transit sign-in settings that
      [Per-environment configuration](#per-environment-configuration) rules out
    - over a `provider-backed` vault, or before you
-     [stop the vault](#when-to-stop-the-vault) for a switch from local keys to Transit
-     or a change to `REDIS_URL`
+     [stop the vault](#when-to-stop-the-vault) for a switch from local keys to Transit,
+     a database move, a change to `REDIS_URL`, a session token format change or a
+     session signing key rotation
    - with a `LOCKBOX_TRUST_PROXY` or `VAULT_EGRESS` entry outside the limits under
      [Network policies](#network-policies)
    - when one of the four limits or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
@@ -268,7 +270,9 @@ does not start in production without the list.
    - when `DATABASE_URL` differs from the one in `lockbox-secrets` and
      `LOCKBOX_DATABASE_MOVED=true` is not set. An address that differs only in `sslmode` is
      the same database and needs no setting.
-2. It builds and pushes both images and pins them by registry digest.
+2. It builds and pushes both images and pins them by registry digest. In production it
+   rechecks the Secret and vault deployment settings after the builds. Run only one
+   deploy or rotation at a time. These checks do not lock the cluster.
 3. It writes the namespace and `lockbox-secrets`. It generates a new `LOCKBOX_SESSION_SECRET`
    when the secret holds none or the Redis address changes. Otherwise it keeps the current
    one. It removes settings dropped from the values file and keeps keys it does not manage.
@@ -320,10 +324,9 @@ The first rollout of this release does the following to a vault that already run
 - Start the rollout only when no backup (`pg_dump`) and no long transaction is open on the
   database. A migration statement waits at most 10 seconds for a lock. After that the start
   stops with a lock timeout (PostgreSQL code `55P03`) and the pod starts again.
-- Open browser sessions end at the upgrade, because the format of the session token changed;
-  browsers get a new one from the host application as usual. While the rollout runs, the pods
-  of the two releases refuse each other's session tokens, so calls from a browser can get
-  `401` until it ends.
+- Open browser sessions end at the upgrade because the session token format changed. The
+  two releases refuse each other's tokens, so [stop the vault](#when-to-stop-the-vault)
+  before upgrading. Browsers get a new session from the host application as usual.
 - `LOCKBOX_SEED` is checked more strictly: the tenant id must be a UUID and each key at least
   32 characters. A seed from before with a shorter key stops the deploy at the seeding step,
   which runs after the rollout. Take that entry out of `LOCKBOX_SEED` and deploy again. A key
@@ -334,9 +337,23 @@ secret changes but before the rollout reads the new settings with the old image.
 
 ### When to stop the vault
 
-Plan downtime for either of these production changes. Routine deploys can roll out with
+Plan downtime for these production changes. Routine deploys can roll out with
 the vault running.
 
+- **First upgrade from an earlier session token format.** The deploy checks the
+  `lockbox/session-format` annotation on the vault pod template. If it is missing or
+  differs from this release's format, stop the vault once before upgrading, even if
+  it already uses Transit. A first install has no old Deployment to stop.
+- **Session signing key rotation.** Stop the vault before removing the current signer
+  from `lockbox-secrets`, or adding or changing `LOCKBOX_SESSION_PREVIOUS_SECRET`.
+  New pods can accept the old key, but old pods cannot verify sessions signed with the
+  new one. [Rotating the session secret](#rotating-the-session-secret) covers the steps.
+- **Database move.** Stop the vault before taking the final copy so that no old pod can
+  write to the source after the copy. Keep it stopped until you deploy with
+  `LOCKBOX_DATABASE_MOVED=true`. The deploy treats every change to `DATABASE_URL` except
+  a change to `sslmode` alone as a move. If only credentials or another connection option
+  changed, confirm the database is the same and skip the copy. The stop and confirmation
+  still apply.
 - **Local KMS to Transit.** Stop the old pods even when the database stays in place. They
   cannot read cards or CVVs that a new pod wraps with Transit.
 - **Any change to `REDIS_URL`**, including a password or TLS change. This also applies when
@@ -464,9 +481,9 @@ Steps:
    `DATABASE_URL` must end with `?sslmode=verify-full`. A CVV that waits in the old Redis is
    not carried over. CVVs live for an hour at most.
 
-4. [Stop the vault](#when-to-stop-the-vault) before switching from the local KMS to
-   Transit, changing `REDIS_URL` or copying the database. Wait for all vault pods to
-   disappear. If the database stays in place, including when the address only gained
+4. [Stop the vault](#when-to-stop-the-vault) before the first upgrade, switching from
+   the local KMS to Transit, changing `REDIS_URL` or copying the database. Wait for all
+   vault pods to disappear. If the database address stays the same or only gained
    `?sslmode=verify-full`, run the usual deploy.
 
    ```bash
@@ -571,8 +588,10 @@ tenant status and no address ranges. Before you go back to it, revoke with `revo
 key that must stay refused: each key that has expired (for example the old key after a
 rotation) and each key of a suspended tenant.
 
-Before switching back to the local KMS or the old Redis, [stop the vault](#when-to-stop-the-vault)
-again. `rollout undo` restores the pod template only. Check the database, Redis and key
+Before switching back to an earlier session token format or signer, the old database,
+the local KMS or the old Redis, [stop the vault](#when-to-stop-the-vault) again.
+Reconcile any writes since the copy before switching databases.
+`rollout undo` restores the pod template only. Check the database, Redis and key
 settings in `lockbox-secrets` before restarting. If you switch Redis back, use a fresh
 session secret and omit the previous one. Restore the replica count after the rollback.
 If the earlier pods need connections the new network policies deny, remove those policies
@@ -643,7 +662,12 @@ kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>
   ```
 
 Each change made with `issue-key`, `rotate-key`, `revoke-key` or `set-tenant-status` writes
-an audit row with the actor `admin-cli`.
+an audit row with the actor `admin-cli`. A revocation or status change saves its pending
+audit event in the same database transaction. If audit delivery fails, the change stays in
+effect and the command exits with an error. Retry the command to deliver any pending events
+for that tenant. The scheduled purge also retries pending events across tenants. Each
+event keeps its original time and is recorded once. As with any
+`revoke-key` rerun, this also ends reveal tokens opened since the first run.
 
 These commands have no sign-in of their own. Whoever may `kubectl exec` into the `lockbox`
 namespace may run them, so the cluster's access control and sign-in protect this path. Grant
@@ -663,9 +687,9 @@ Use this procedure with an unchanged `REDIS_URL`. A
 open sessions with `LOCKBOX_SESSION_PREVIOUS_SECRET` while it signs new ones with the new
 secret.
 
-1. Take the current secret as the previous one and remove it from `lockbox-secrets`, so that
-   the deploy generates a new one. Pods read the secret only when they start: the running
-   pods keep working, and a pod that restarts before the deploy of step 2 does not start.
+1. In production, [stop the vault](#when-to-stop-the-vault) and wait until all vault pods
+   have exited. Take the current secret as the previous one and remove it from
+   `lockbox-secrets`, so that the deploy generates a new one.
    The commands are chained, so the secret is removed only when the read gave a value of at
    least 32 characters. When the last command did not run, nothing was removed: do not go on
    to step 2.
@@ -679,8 +703,8 @@ secret.
        -p '[{"op":"remove","path":"/data/LOCKBOX_SESSION_SECRET"}]'
    ```
 
-2. Deploy right away, from the same shell. The vault pods restart with the new secret and
-   the previous one.
+2. Deploy right away, from the same shell. The deploy restores the replicas with both
+   secrets. Keep supplying the previous secret on any further deploy before step 3.
 
    ```bash
    ./scripts/deploy.sh prod
@@ -688,7 +712,8 @@ secret.
 
 3. Once the session lifetime has passed since that rollout (`LOCKBOX_SESSION_TTL_SECONDS`,
    default 900 seconds), deploy again without the previous secret. The deploy takes it out
-   of `lockbox-secrets`.
+   of `lockbox-secrets`. The current signer stays the same, so this step can roll out with
+   pods running.
 
    ```bash
    unset LOCKBOX_SESSION_PREVIOUS_SECRET
@@ -701,7 +726,8 @@ than 32 characters, that in production is a development value, or that is the se
 the cluster still holds.
 
 Removing `LOCKBOX_SESSION_SECRET` from the secret without giving it as the previous one ends
-every open session at the next deploy. Browsers get a new one from the host application.
+every open session at the next deploy. This also requires stopping the production vault.
+Browsers get a new session from the host application.
 
 ### When the deploy refuses a secret the cluster holds
 
@@ -712,8 +738,8 @@ placeholders that the vault refuses outside development (`DEV_SECRET_LITERALS` i
 `apps/vault-api/src/config.ts`).
 
 - `LOCKBOX_SESSION_SECRET` is shorter than 32 characters, or in production is a development
-  value. Remove the key from the secret and deploy again. A new one is generated, and open
-  sessions end.
+  value. In production, [stop the vault](#when-to-stop-the-vault) first. Remove the key
+  from the secret and deploy again. A new one is generated, and open sessions end.
 - `LOCKBOX_SESSION_PREVIOUS_SECRET` in your values is the session secret the cluster still
   holds. To rotate, remove `LOCKBOX_SESSION_SECRET` from the secret as well, so that a new
   one is generated ([Rotating the session secret](#rotating-the-session-secret)).

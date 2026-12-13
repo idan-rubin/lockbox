@@ -14,6 +14,7 @@ import {
   b64,
   changedNothing,
   cleanup,
+  liveVault,
   sandbox,
 } from './deploy-sandbox.js';
 
@@ -308,7 +309,7 @@ describe('deploy.sh reading the cluster', { timeout: 60_000 }, () => {
     // No copy of a local key anywhere: refused only when the running vault uses one.
     const deploy = (held: Record<string, string>, running: Values) => {
       const box = sandbox();
-      box.liveSecret({ ...sameDatabase, ...held });
+      box.liveSecret({ ...liveVault(), ...held });
       return box.deploy('prod', running);
     };
     const unset = { STUB_LIVE_KMS: '', STUB_LIVE_PROVIDER: '' };
@@ -422,7 +423,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
     };
     for (const env of ['local', 'prod'] as const) {
       const box = sandbox();
-      box.liveSecret({ DATABASE_URL: VALUES[env].DATABASE_URL, ...unmanaged });
+      box.liveSecret({ ...liveVault(env), ...unmanaged });
 
       const run = box.deploy(env, RUNNING.transit);
 
@@ -501,7 +502,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
 });
 
 describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
-  const sameDatabase = { DATABASE_URL: VALUES.prod.DATABASE_URL };
+  const sameDatabase = liveVault();
   const retire = { ...RUNNING.transit, LOCKBOX_RETIRE_PREVIOUS_KEY: 'true' };
   const RETIRED_KEYS = [
     'LOCKBOX_KMS_PREVIOUS_SECRET',
@@ -627,14 +628,21 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
 
   it('changes nothing when the database address differs until the move is confirmed', () => {
     const box = sandbox();
-    box.liveSecret({ DATABASE_URL: 'postgresql://lockbox:pw@vault-postgres:5432/lockbox' });
+    box.liveSecret({
+      ...sameDatabase,
+      DATABASE_URL: 'postgresql://lockbox:pw@vault-postgres:5432/lockbox',
+    });
 
     const refused = box.deploy('prod', RUNNING.transit);
     expect(refused.status).not.toBe(0);
     expect(refused.output).toContain('LOCKBOX_DATABASE_MOVED');
     expect(changedNothing(refused.calls)).toBe(true);
 
-    const confirmed = box.deploy('prod', { ...RUNNING.transit, LOCKBOX_DATABASE_MOVED: 'true' });
+    const confirmed = box.deploy('prod', {
+      ...RUNNING.transit,
+      STUB_REPLICAS: '0',
+      LOCKBOX_DATABASE_MOVED: 'true',
+    });
     expect(confirmed.status).toBe(0);
     const verified = confirmed.calls.indexOf('vault-api-live -- node dist/admin.js verify-keys');
     expect(verified).toBeGreaterThan(confirmed.calls.indexOf('rollout status deploy/vault-api'));
@@ -642,10 +650,14 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
 
   it('stops when a stored card does not decrypt after the rollout', () => {
     const box = sandbox();
-    box.liveSecret({ DATABASE_URL: 'postgresql://lockbox:pw@vault-postgres:5432/lockbox' });
+    box.liveSecret({
+      ...sameDatabase,
+      DATABASE_URL: 'postgresql://lockbox:pw@vault-postgres:5432/lockbox',
+    });
 
     const run = box.deploy('prod', {
       ...RUNNING.transit,
+      STUB_REPLICAS: '0',
       LOCKBOX_DATABASE_MOVED: 'true',
       STUB_VERIFY_FAIL: '1',
     });
@@ -744,12 +756,14 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
   it('binds the retirement check to the requested database and Transit settings after a failed apply', () => {
     const box = sandbox();
     box.liveSecret({
+      ...sameDatabase,
       DATABASE_URL: 'postgresql://vault:pw@old.example.test:5432/lockbox',
       LOCKBOX_KMS_PREVIOUS_SECRET: 'the-old-key',
       LOCKBOX_KMS_PREVIOUS_KEY_ID: 'local-dev',
     });
     const interrupted = box.deploy('prod', {
       ...RUNNING.transit,
+      STUB_REPLICAS: '0',
       LOCKBOX_DATABASE_MOVED: 'true',
       STUB_APPLY_K_FAIL: '1',
     });
@@ -816,6 +830,7 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
 
   it('retires no key in a deploy that also changes the database', () => {
     const held = {
+      ...sameDatabase,
       DATABASE_URL: 'postgresql://lockbox:pw@vault-postgres:5432/lockbox',
       LOCKBOX_KMS_PREVIOUS_SECRET: 'the-old-key',
     };

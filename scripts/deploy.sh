@@ -38,7 +38,8 @@
 #                                    (also by no longer setting it). The deploy stops otherwise;
 #                                    this is never written to the cluster
 #
-# Stop the vault before switching from local KMS to Transit or changing REDIS_URL in prod.
+# In prod stop the vault before changing the session token format or signing key, switching
+# from local KMS to Transit, moving the database or changing REDIS_URL.
 # A new Redis address ends all sessions, since the old server holds their revocations.
 # Changing the KMS or the database under stored cards (prod; see infra/k8s/README.md):
 #   LOCKBOX_KMS_PREVIOUS_SECRET LOCKBOX_KMS_PREVIOUS_KEY_ID   key that wrapped the stored cards,
@@ -397,7 +398,9 @@ PREVIOUS_KEY_ID=""
 EGRESS_RULES=""
 RETIRE=false
 RESET_SESSIONS=false
-REQUIRE_DRAIN=false
+DRAIN_REASON=""
+# Bump this pod-template marker when the old and new vaults cannot verify each other's tokens.
+SESSION_FORMAT=kid-v1
 EXAMPLE_HOST='(^|[^A-Za-z0-9-])example(\.(com|net|org))?($|[^A-Za-z0-9.-])'
 # How the vault signs in to the transit KMS: with a token it is given, or as its own service
 # account.
@@ -537,11 +540,14 @@ fi
 # --ignore-not-found prints nothing for an absent resource. A read error must stop
 # the deploy so an unreadable key can never pass for a missing one.
 log "Reading lockbox-secrets and the vault Deployment"
-LIVE_SECRET="$("${KUBECTL[@]}" get secret lockbox-secrets -n "$NS" --ignore-not-found \
-  -o go-template='{{range $k, $v := .data}}{{$k}}={{$v}}{{"\n"}}{{end}}')"
+read_secret() {
+  "${KUBECTL[@]}" get secret lockbox-secrets -n "$NS" --ignore-not-found \
+    -o go-template='{{range $k, $v := .data}}{{$k}}={{$v}}{{"\n"}}{{end}}'
+}
+LIVE_SECRET="$(read_secret)"
 read_deployment() {
   "${KUBECTL[@]}" get deploy vault-api -n "$NS" --ignore-not-found \
-    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
+    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with .spec.template.metadata.annotations}}sessionFormat={{index . "lockbox/session-format"}}{{"\n"}}{{end}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
 }
 LIVE_DEPLOY="$(read_deployment)"
 
@@ -550,7 +556,7 @@ LIVE_DEPLOY="$(read_deployment)"
 require_stopped_vault() {
   local pods
   if [ -n "$LIVE_DEPLOY" ] && [ "$(live_env replicas)" != 0 ]; then
-    refuse "stop the vault before switching from local KMS to Transit or changing REDIS_URL." \
+    refuse "stop the vault before $DRAIN_REASON." \
       "Scale deploy/vault-api to zero and wait for all vault pods to exit (infra/k8s/README.md)"
   fi
   pods="$("${KUBECTL[@]}" get pods -n "$NS" -l app=vault-api -o name)" \
@@ -640,16 +646,33 @@ if [ "${LOCKBOX_RETENTION_REDUCED:-}" != true ]; then
 fi
 
 if [ "$ENV" = prod ]; then
+  # The previous signer lets new pods read old tokens. Old pods still cannot read new tokens.
+  # Removing a previous signer after its tokens expire leaves the current signer unchanged.
+  if [ -n "$LIVE_DEPLOY" ]; then
+    if [ "$(live_env sessionFormat)" != "$SESSION_FORMAT" ]; then
+      DRAIN_REASON="changing the session token format"
+    elif [ -z "$(live_b64 LOCKBOX_SESSION_SECRET)" ]; then
+      DRAIN_REASON="generating a new LOCKBOX_SESSION_SECRET"
+    elif [ -n "${LOCKBOX_SESSION_PREVIOUS_SECRET:-}" ]; then
+      live_exact LOCKBOX_SESSION_PREVIOUS_SECRET
+      if [ "$LIVE_EXACT" != "$LOCKBOX_SESSION_PREVIOUS_SECRET" ]; then
+        DRAIN_REASON="changing LOCKBOX_SESSION_PREVIOUS_SECRET"
+      fi
+    fi
+  fi
+
   LIVE_DATABASE_URL="$(live_value DATABASE_URL)"
   # sslmode says how the server is checked, not which database it is: an address that gains
   # or changes it is still the database the cards are in.
   if [ "$RETIRE" = false ] && [ -n "$LIVE_DATABASE_URL" ] \
-    && [ "$(without_sslmode "$LIVE_DATABASE_URL")" != "$(without_sslmode "$DATABASE_URL")" ] \
-    && [ "${LOCKBOX_DATABASE_MOVED:-}" != true ]; then
-    refuse "DATABASE_URL differs from the database the running vault stores cards in." \
-      "Copy the cards across first, then set LOCKBOX_DATABASE_MOVED=true for that one deploy" \
+    && [ "$(without_sslmode "$LIVE_DATABASE_URL")" != "$(without_sslmode "$DATABASE_URL")" ]; then
+    [ "${LOCKBOX_DATABASE_MOVED:-}" = true ] || refuse \
+      "DATABASE_URL differs from the database the running vault stores cards in." \
+      "Stop the vault and copy the cards across first, then set LOCKBOX_DATABASE_MOVED=true for that one deploy" \
       "(infra/k8s/README.md). An address that differs only in sslmode is the same database and" \
       "needs no setting"
+    # A copy is already stale if an old pod writes to its source during a rolling update.
+    DRAIN_REASON="moving the database (DATABASE_URL)"
   fi
 
   # Stored cards stay readable only while the vault holds the key that wrapped them. Which key
@@ -665,7 +688,7 @@ if [ "$ENV" = prod ]; then
   LIVE_LOCAL_KMS=false
   if [ -n "$LIVE_DEPLOY" ] && [ "${LIVE_KMS:-local}" = local ]; then
     LIVE_LOCAL_KMS=true
-    REQUIRE_DRAIN=true
+    DRAIN_REASON="switching from local KMS to Transit"
   fi
 
   # The denylist lives in Redis. An empty replacement would accept revoked sessions signed
@@ -677,7 +700,7 @@ if [ "$ENV" = prod ]; then
     [ -z "${LOCKBOX_SESSION_PREVIOUS_SECRET:-}" ] || refuse \
       "unset LOCKBOX_SESSION_PREVIOUS_SECRET when changing REDIS_URL. All sessions must end"
     RESET_SESSIONS=true
-    REQUIRE_DRAIN=true
+    DRAIN_REASON="changing REDIS_URL"
   fi
 
   if [ "$RETIRE" = true ]; then
@@ -685,6 +708,7 @@ if [ "$ENV" = prod ]; then
     # else, once every pod runs this release and has checked the cards it will keep serving.
     [ "$LIVE_LOCAL_KMS" = false ] || refuse \
       "the running vault still wraps cards with its local key; deploy without LOCKBOX_RETIRE_PREVIOUS_KEY first"
+    [ -z "$DRAIN_REASON" ] || refuse "finish $DRAIN_REASON separately from retiring a card key"
     [ "$LIVE_DATABASE_URL" = "$DATABASE_URL" ] || refuse \
       "lockbox-secrets does not hold this DATABASE_URL, so the stored cards would be checked in" \
       "another database than the one this deploy sets." \
@@ -736,7 +760,7 @@ if [ "$ENV" = prod ]; then
   fi
 fi
 
-if [ "$REQUIRE_DRAIN" = true ]; then require_stopped_vault; fi
+if [ -n "$DRAIN_REASON" ]; then require_stopped_vault; fi
 
 # --- 1. Build + push images (hosted-fields bakes its origin + CSP at build time) ----------
 # A failed build stops here, before the cluster is touched.
@@ -756,10 +780,14 @@ docker build ${NO_CACHE:+--no-cache} --platform "$PLATFORM" -f apps/hosted-field
 docker push "$FIELDS_IMG"
 FIELDS_REF="$(pushed_ref "$FIELDS_IMG")"
 
-if [ "$REQUIRE_DRAIN" = true ]; then
+if [ "$ENV" = prod ]; then
+  # Image builds can take minutes. A rotation or another deploy can invalidate the
+  # earlier cutover checks, even when this started as an ordinary rolling update.
+  SECRET_AFTER_BUILD="$(read_secret)"
+  [ "$SECRET_AFTER_BUILD" = "$LIVE_SECRET" ] || refuse "lockbox-secrets changed during the build. Check it and retry"
   DEPLOY_AFTER_BUILD="$(read_deployment)"
   [ "$DEPLOY_AFTER_BUILD" = "$LIVE_DEPLOY" ] || refuse "the vault Deployment changed during the build. Check it and retry"
-  require_stopped_vault
+  if [ -n "$DRAIN_REASON" ]; then require_stopped_vault; fi
 fi
 
 # --- 2. Namespace + lockbox-secrets (all runtime config; reuse crypto across re-runs) ----
@@ -995,6 +1023,7 @@ spec:
     metadata:
       annotations:
         lockbox/config-hash: "$CONFIG_HASH"
+        lockbox/session-format: "$SESSION_FORMAT"
 YAML
 "${KUBECTL[@]}" apply -k "$OVERLAY"
 trap - EXIT

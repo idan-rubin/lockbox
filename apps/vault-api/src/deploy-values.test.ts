@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { RUNNING, changedNothing, cleanup, sandbox } from './deploy-sandbox.js';
+import { RUNNING, changedNothing, cleanup, liveVault, sandbox } from './deploy-sandbox.js';
 
 // The addresses and origins scripts/deploy.sh takes, checked before it changes anything: a
 // value the vault would refuse to start with stops the deploy. Runs against the stand-ins of
@@ -58,9 +58,13 @@ describe('deploy.sh prod database address', { timeout: 120_000 }, () => {
     ] as const) {
       const box = sandbox();
       // As a deploy before the rule on sslmode stored it.
-      box.liveSecret({ DATABASE_URL: held });
+      box.liveSecret({ ...liveVault(), DATABASE_URL: held });
 
-      const run = box.deploy('prod', { ...RUNNING.transit, DATABASE_URL: given });
+      const run = box.deploy('prod', {
+        ...RUNNING.transit,
+        DATABASE_URL: given,
+        STUB_DRAIN_GET_FAIL: '1',
+      });
 
       expect({ held, status: run.status }).toEqual({ held, status: 0 });
       expect(box.secret()).toMatchObject({ DATABASE_URL: given });
@@ -79,7 +83,7 @@ describe('deploy.sh prod database address', { timeout: 120_000 }, () => {
       `${VERIFIED}#replica`,
     ]) {
       const box = sandbox();
-      box.liveSecret({ DATABASE_URL: VERIFIED });
+      box.liveSecret(liveVault());
 
       const refused = box.deploy('prod', { ...RUNNING.transit, DATABASE_URL: given });
       expect({ given, status: refused.status }).toEqual({ given, status: 1 });
@@ -88,10 +92,11 @@ describe('deploy.sh prod database address', { timeout: 120_000 }, () => {
       expect(refused.output).toContain('differs only in sslmode is the same database');
       expect(refused.output).not.toContain('pw');
       expect(changedNothing(refused.calls)).toBe(true);
-      expect(box.secret()).toEqual({ DATABASE_URL: VERIFIED });
+      expect(box.secret()).toEqual(liveVault());
 
       const confirmed = box.deploy('prod', {
         ...RUNNING.transit,
+        STUB_REPLICAS: '0',
         DATABASE_URL: given,
         LOCKBOX_DATABASE_MOVED: 'true',
       });

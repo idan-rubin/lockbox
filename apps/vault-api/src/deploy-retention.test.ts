@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   RUNNING,
-  VALUES,
   appliedSecret,
   changedNothing,
   cleanup,
+  liveVault,
   sandbox,
 } from './deploy-sandbox.js';
 
@@ -46,7 +46,7 @@ describe('deploy.sh and settings a deploy no longer sets', { timeout: 120_000 },
   it('names a key that something other than a deploy put there, and a retired key', () => {
     const box = sandbox();
     box.liveSecret({
-      DATABASE_URL: VALUES.prod.DATABASE_URL,
+      ...liveVault(),
       LOCKBOX_TRANSIT_K8S_ROLE: 'a-role-set-by-hand',
       LOCKBOX_KMS_PREVIOUS_SECRET: 'the-old-key',
       LOCKBOX_KMS_PREVIOUS_KEY_ID: 'local-dev',
@@ -67,7 +67,7 @@ describe('deploy.sh and settings a deploy no longer sets', { timeout: 120_000 },
 
 describe('deploy.sh and the retention periods the cluster holds', { timeout: 120_000 }, () => {
   const held = (env: (typeof ENVS)[number]) => ({
-    DATABASE_URL: VALUES[env].DATABASE_URL,
+    ...liveVault(env),
     LOCKBOX_RETENTION_DAYS: '180',
     LOCKBOX_AUDIT_RETENTION_DAYS: '2555',
   });
@@ -126,7 +126,7 @@ describe('deploy.sh and the retention periods the cluster holds', { timeout: 120
       // A period at or below the vault's default goes up, or stays, when it is no longer set.
       const low = sandbox();
       low.liveSecret({
-        DATABASE_URL: VALUES[env].DATABASE_URL,
+        ...liveVault(env),
         LOCKBOX_RETENTION_DAYS: '60',
         LOCKBOX_AUDIT_RETENTION_DAYS: '400',
       });
@@ -204,7 +204,7 @@ describe('deploy.sh and the retention periods the cluster holds', { timeout: 120
   it("compares with the vault's default when a vault runs and the secret holds no period", () => {
     for (const env of ENVS) {
       const box = sandbox();
-      box.liveSecret({ DATABASE_URL: VALUES[env].DATABASE_URL });
+      box.liveSecret(liveVault(env));
 
       const run = box.deploy(env, { ...RUNNING.transit, LOCKBOX_RETENTION_DAYS: '9' });
       expect({ env, status: run.status }).toEqual({ env, status: 1 });
@@ -222,7 +222,7 @@ describe('deploy.sh and the retention periods the cluster holds', { timeout: 120
       expect(box.deploy(env, { ...RUNNING.transit, ...raised }).status).toBe(0);
     }
     const meant = sandbox();
-    meant.liveSecret({ DATABASE_URL: VALUES.prod.DATABASE_URL });
+    meant.liveSecret(liveVault());
     const given = { LOCKBOX_RETENTION_DAYS: '9', LOCKBOX_RETENTION_REDUCED: 'true' };
     expect(meant.deploy('prod', { ...RUNNING.transit, ...given }).status).toBe(0);
   });

@@ -280,6 +280,22 @@ describe('Dependabot', () => {
   });
 });
 
+describe('Kubernetes workload identities', () => {
+  const docs = read('infra/k8s/base/workloads.yaml').split(/^---$/m);
+  const resource = (kind: string, name: string) =>
+    docs.find((doc) =>
+      doc.includes(`kind: ${kind}\nmetadata:\n  name: ${name}\n  namespace: lockbox\n`),
+    );
+
+  it('reserves the Transit service account for the vault and leaves hosted fields without a token', () => {
+    expect(resource('ServiceAccount', 'vault-api')).toBeDefined();
+    expect(resource('Deployment', 'vault-api')).toContain('      serviceAccountName: vault-api\n');
+    const fields = resource('Deployment', 'hosted-fields');
+    expect(fields).toContain('      automountServiceAccountToken: false\n');
+    expect(fields).not.toContain('serviceAccountName: vault-api');
+  });
+});
+
 describe('the datastores of the local overlay', () => {
   const documents = read('infra/k8s/overlays/local/datastores.yaml').split(/^---$/m);
   const deployment = (name: string) => {

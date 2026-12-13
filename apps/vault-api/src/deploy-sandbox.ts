@@ -119,6 +119,9 @@ const STUBS: Record<string, string[]> = {
     '    [ -n "${STUB_LIVE_KMS+set}" ] || absent "$*"',
     '    printf "deployment=vault-api\\nNODE_ENV=development\\n"',
     '    printf "replicas=%s\\n" "${STUB_REPLICAS-2}"',
+    // An earlier release has no session-format annotation on its pod template.
+    '    format="${STUB_SESSION_FORMAT-kid-v1}"',
+    '    [ -z "$format" ] || printf "sessionFormat=%s\\n" "$format"',
     '    provider="${STUB_LIVE_PROVIDER-envelope}"',
     '    [ -z "$provider" ] || printf "LOCKBOX_VAULT_PROVIDER=%s\\n" "$provider"',
     '    [ -z "$STUB_LIVE_KMS" ] || printf "LOCKBOX_KMS=%s\\n" "$STUB_LIVE_KMS"',
@@ -194,6 +197,9 @@ const STUBS: Record<string, string[]> = {
   docker: [
     '#!/usr/bin/env bash',
     'printf "docker %s\\n" "$*" >> "$STUB_DIR/calls.log"',
+    'if [ "$1" = push ] && [ -n "${STUB_ROTATED_SIGNER:-}" ]; then',
+    '  printf "%s" "$STUB_ROTATED_SIGNER" > "$STUB_DIR/live-secret/LOCKBOX_SESSION_SECRET"',
+    'fi',
     'ref="${@: -1}"',
     `case "$ref" in *vault-api*) digest=${VAULT_DIGEST} ;; *) digest=${FIELDS_DIGEST} ;; esac`,
     'case "$1" in',
@@ -267,6 +273,13 @@ export const VALUES = {
 } as const;
 
 export type Values = Record<string, string | undefined>;
+
+/** The datastores and signer in lockbox-secrets for a healthy vault. */
+export const liveVault = (env: keyof typeof VALUES = 'prod') => ({
+  DATABASE_URL: VALUES[env].DATABASE_URL,
+  REDIS_URL: VALUES[env].REDIS_URL,
+  LOCKBOX_SESSION_SECRET: 'a'.repeat(64),
+});
 
 const sandboxes: string[] = [];
 /** Removes the sandboxes made so far. Each test file runs it after every test. */

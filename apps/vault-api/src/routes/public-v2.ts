@@ -21,6 +21,7 @@ import {
 } from '../auth/context.js';
 import { type AuditRecord, recordBestEffort, tokenHashPrefix } from '../audit/store.js';
 import { hashSecret } from '../auth/keys.js';
+import { Errors } from '../errors.js';
 import { auditActor, requestContext, type RouteDeps } from './deps.js';
 
 const revealRateLimit = {
@@ -115,7 +116,13 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
       async (req) => {
         const now = deps.clock();
         const token = headerString(req, LockboxHeaders.Session) ?? '';
-        const claims = deps.sessions.verify(token, now);
+        const claims = deps.sessions.verifyForRevocation(token, now);
+        if (claims === 'unverified') {
+          throw Errors.unauthorized(
+            'Could not verify the session for revocation',
+            'invalid_session',
+          );
+        }
         if (claims) {
           await deps.revocations.revoke(claims.jti, claims.expiresAt, now);
           const { tenantId, userId } = claims;

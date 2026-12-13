@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { RUNNING, VALUES, changedNothing, cleanup, sandbox } from './deploy-sandbox.js';
+import { RUNNING, changedNothing, cleanup, liveVault, sandbox } from './deploy-sandbox.js';
 
 // How scripts/deploy.sh and scripts/seed-tenant.sh call the tools they drive: the cluster a
 // kubectl call goes to, the deadline and the interrupt of a command in the vault pod, and the
@@ -7,7 +7,7 @@ import { RUNNING, VALUES, changedNothing, cleanup, sandbox } from './deploy-sand
 
 afterEach(cleanup);
 
-const sameDatabase = { DATABASE_URL: VALUES.prod.DATABASE_URL };
+const sameDatabase = liveVault();
 const retire = { ...RUNNING.transit, LOCKBOX_RETIRE_PREVIOUS_KEY: 'true' };
 const SEED = JSON.stringify([
   {

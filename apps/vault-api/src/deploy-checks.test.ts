@@ -10,6 +10,7 @@ import {
   b64,
   changedNothing,
   cleanup,
+  liveVault,
   sandbox,
 } from './deploy-sandbox.js';
 
@@ -18,7 +19,7 @@ import {
 
 afterEach(cleanup);
 
-const sameDatabase = { DATABASE_URL: VALUES.prod.DATABASE_URL };
+const sameDatabase = liveVault();
 const DATABASE = 'postgresql://vault:pw@db.example.test:5432/lockbox';
 const SERVICE_ACCOUNT = {
   LOCKBOX_TRANSIT_AUTH: 'kubernetes',
@@ -68,7 +69,7 @@ describe('deploy.sh prod datastore addresses', { timeout: 120_000 }, () => {
   it('goes on without a setting when the address of the same database gains sslmode', () => {
     const box = sandbox();
     // As a deploy before this rule stored it.
-    box.liveSecret({ DATABASE_URL: DATABASE });
+    box.liveSecret({ ...sameDatabase, DATABASE_URL: DATABASE });
 
     const run = box.deploy('prod', RUNNING.transit);
     expect(run.status).toBe(0);

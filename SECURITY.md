@@ -106,6 +106,10 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 - **[code]** Tenants and API keys are managed with commands run in a vault pod:
   `kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>`. Each change
   made with one of the commands below writes an audit row with the actor `admin-cli`.
+  A revocation or tenant status change queues its audit event in the same transaction.
+  If delivery fails, retry the command to record the pending event with its original time.
+  Scheduled maintenance also retries pending events and logs `admin_audit_delivery_failed`
+  if it cannot finish.
   - `issue-key --tenant <uuid> [--name <text>] [--mode live|test] [--allow-cidr <cidr>]...`
     creates the tenant row when it is missing, generates the secret key inside the vault,
     stores only its hash and prints the key once. Repeat `--allow-cidr` for each range.
@@ -127,7 +131,9 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 - **[code]** A session token carries the id of the secret that signed it and of the API key
   that minted it. The session stops working when that key is revoked or expires, or its
   tenant is suspended. A session can also be revoked before it expires
-  (`POST /api/v2/session/revoke`). `POST /api/iframe/cvv` accepts only a session token, not
+  (`POST /api/v2/session/revoke`). If a replica cannot verify the token's signature,
+  logout returns `401` and revocation is unconfirmed. Retry against a replica with the
+  current signing keys. `POST /api/iframe/cvv` accepts only a session token, not
   the secret key.
 - **[code]** `LOCKBOX_SESSION_PREVIOUS_SECRET` (optional) is accepted for verifying sessions
   only, so the session secret can be changed without ending open sessions. The steps are in
@@ -151,8 +157,8 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
   in again before that token runs out. With `LOCKBOX_TRANSIT_AUTH=token`, the default, it
   uses the long-lived `LOCKBOX_TRANSIT_TOKEN`; in production it then logs a warning when it
   starts.
-- **[operational]** For the Kubernetes sign-in, bind the role in the key service to the vault
-  pods' service account and give it a policy that allows only encrypt and decrypt on the one
+- **[operational]** For the Kubernetes sign-in, bind the role in the key service only to the
+  `vault-api` service account in `lockbox`. Allow only encrypt and decrypt on the one
   Transit key. See [the deploy guide](infra/k8s/README.md#per-environment-configuration).
 - **[code]** The envelope provider encrypts each value with a fresh data key and stores
   the ciphertext together with the KMS-wrapped data key. A wrapped key or a stored record

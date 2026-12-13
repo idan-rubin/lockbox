@@ -157,6 +157,35 @@ describe('a session token over HTTP', () => {
       headers: { 'x-lockbox-session': token },
     });
 
+  it('never confirms logout on a replica that cannot verify the new signer', async () => {
+    const clock = makeClock();
+    const old = await buildTestApp(clock, undefined, { env: { LOCKBOX_SESSION_SECRET: previous } });
+    const next = await buildTestApp(clock, undefined, {
+      env,
+      options: { revocations: old.revocations },
+    });
+    const logout = (app: TestApp, token: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v2/session/revoke',
+        headers: { 'x-lockbox-session': token },
+      });
+    try {
+      const token = next.sessions.mint(TENANT_ID, USER_ID, SECRET_KEY_ID, 900, clock.now()).token;
+      expect((await logout(old.app, token)).statusCode).toBe(401);
+      expect((await cards(next.app, token)).statusCode).toBe(200);
+      expect((await logout(next.app, token)).statusCode).toBe(200);
+      expect((await cards(next.app, token)).statusCode).toBe(401);
+      const original = old.sessions.mint(TENANT_ID, USER_ID, SECRET_KEY_ID, 900, clock.now()).token;
+      expect((await logout(next.app, original)).statusCode).toBe(200);
+      expect((await cards(old.app, original)).statusCode).toBe(401);
+      clock.advanceMinutes(16);
+      expect((await logout(next.app, token)).statusCode).toBe(200);
+    } finally {
+      await Promise.all([old.app.close(), next.app.close()]);
+    }
+  });
+
   it('carries only public identifiers and session claims in the signed payload', async () => {
     const { app, sessions, clock } = await buildTestApp();
     const res = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });

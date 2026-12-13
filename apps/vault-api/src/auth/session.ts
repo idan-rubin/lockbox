@@ -73,6 +73,13 @@ export class SessionSigner {
   }
 
   verify(token: string, now: Date): SessionClaims | null {
+    const result = this.verifyForRevocation(token, now);
+    return result === 'unverified' ? null : result;
+  }
+
+  // An expired session needs no work on logout. A session whose signature this replica
+  // cannot verify may still be live on another replica during a signing key change.
+  verifyForRevocation(token: string, now: Date): SessionClaims | 'unverified' | null {
     const [kid, payload, signature, ...rest] = token.split('.');
     if (kid === undefined || payload === undefined || signature === undefined) return null;
     if (rest.length > 0) return null;
@@ -82,7 +89,7 @@ export class SessionSigner {
     const verified = this.accepted.some(
       (key) => key.kid === kid && isSignedBy(key, signed, presented),
     );
-    if (!verified) return null;
+    if (!verified) return 'unverified';
 
     let claims: unknown;
     try {
