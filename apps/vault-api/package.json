@@ -20,7 +20,7 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
-    "@fastify/cors": "^10.0.2",
+    "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.0",
     "@fastify/rate-limit": "^11.3.0",
     "@lockbox/types": "workspace:*",
