@@ -32,8 +32,8 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
-    "@types/ioredis-mock": "^8.2.5",
+    "@electric-sql/pglite": "^0.6.3",
+    "@types/ioredis-mock": "^8.2.9",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "drizzle-kit": "^0.31.11",
