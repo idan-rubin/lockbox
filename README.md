@@ -1,82 +1,187 @@
-# Lockbox
+# ![Lockbox](.github/assets/lockbox.svg)
 
-**Protect card details from capture to checkout.**
+<p align="center">
+  <a href="#quickstart">Try it</a> ·
+  <a href="#integration">Integrate</a> ·
+  <a href="#deployment">Deploy</a> ·
+  <a href="#security">Security</a>
+</p>
 
-Lockbox is an open-source, self-hosted card vault for agentic payments. A customer enters
-their card in an iframe served from a dedicated origin. Your checkout receives a card
-reference and display details such as the last four digits. When a payment needs the full
-card number, your backend can request a single-use reveal token for that transaction.
+**Lockbox is an open-source, self-hosted card vault for agentic payments.** Your agent
+can refer to a saved card by ID without seeing the card number. Your backend decides
+when to retrieve the details and send them to your payment processor.
 
-## Why Lockbox
+You host the card form and the vault, choose where the data lives, and get an audit
+trail of each reveal.
 
-We want everyone to have access to the best credit card vault we can build. By developing
-Lockbox in the open, we give teams anywhere the ability to inspect how card data is handled,
-choose where it lives, and decide who can access it for a payment.
+## Quickstart
 
-## How a payment works
-
-1. **Capture.** Your backend creates a short-lived session for the customer. The React SDK
-   embeds the hosted fields, which send the card data directly to the vault API.
-2. **Store.** The vault protects the card number using envelope encryption or a configured
-   vault provider. Postgres holds the card reference and display metadata. The card
-   verification code (CVV) has a separate, time-limited reference.
-3. **Reveal.** Your backend creates a payment mandate and exchanges it for a token bound
-   to the tenant, customer, card, and mandate. The vault accepts the token once and emits
-   audit events for reveal attempts. It returns the card details only after it has deleted
-   the CVV and written the audit record of the reveal. The backend that receives the card
-   details can then submit the payment to its processor.
-
-## Run the example
-
-From a clone of this repository, use Node.js 24 and pnpm 10.29.3. The browser test starts
-a local checkout, hosted fields, and an in-memory vault. It saves a test card through the
-iframe and exercises the server-side reveal. Use test cards only.
+Save and retrieve a test card in Chromium with [Node.js 24](.node-version) and
+[pnpm 10.29.3](package.json). Leave `DATABASE_URL` and `REDIS_URL` unset to use
+in-memory stores. This test runs without Docker or a payment processor.
 
 ```sh
+git clone https://github.com/idan-rubin/lockbox.git
+cd lockbox
 pnpm install --frozen-lockfile
 pnpm build
 pnpm --filter @lockbox/e2e exec playwright install chromium
 pnpm e2e
 ```
 
-Run `pnpm test` for the unit and contract tests. The [browser test](e2e/tests/round-trip.spec.ts)
-shows the requests for the full flow.
+Expect **`1 passed`**. The [browser test](e2e/tests/round-trip.spec.ts) starts a checkout,
+hosted fields, and the vault on ports `3390`, `5390`, and `8390`. It saves a test card
+ending in `4242`, verifies a server-side reveal, then shuts down all three services.
 
-To run the vault API and hosted fields with PostgreSQL and Redis, use the compose stack:
-`docker compose up --build`, as [Local stack](infra/k8s/README.md#local-stack) describes. The
-compose stack is for local development only. PostgreSQL and Redis listen on the loopback
-address only, and the vault API refuses to start until a local `.env` sets
-`LOCKBOX_SESSION_SECRET` and `LOCKBOX_KMS_SECRET` to at least 32 characters each.
+<details>
+<summary><strong>Run the services locally with Docker Compose</strong></summary>
 
-## Integrate Lockbox
+Follow the [local setup guide](infra/k8s/README.md#local-stack) to generate development
+secrets and start the API, hosted fields, PostgreSQL, and Redis. Keep the same `.env`
+while using that database. Check `http://localhost:8080/readyz` for `{"status":"ok"}`.
 
-| Component                           | Use it for                                                                                                                                                                                                                                                              |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [React wallet SDK](packages/wallet) | Embed card capture and CVV collection in a React checkout. The SDK builds from this repository. Its packaged distribution, `@idan-rubin/lockbox-wallet`, requires access to [GitHub Packages](https://github.com/users/idan-rubin/packages/npm/package/lockbox-wallet). |
-| [Hosted fields](apps/hosted-fields) | Serve the iframe from its own HTTPS origin and allowlist the applications that may embed it.                                                                                                                                                                            |
-| [Vault API](apps/vault-api)         | Create browser sessions, manage saved cards, and authorize reveals from a backend in any language over HTTP.                                                                                                                                                            |
-| [Shared contracts](packages/types)  | Use the request, response, and iframe message schemas when building an integration.                                                                                                                                                                                     |
+Compose starts without a tenant. In a second terminal, issue a test key for your backend.
 
-The operator of the vault issues a tenant's secret key with the `issue-key` command. Keep
-the key on your backend; the browser gets a session token. A page that embeds the hosted
-fields must start them only with the signed-in customer's own session. The
-[security policy](SECURITY.md#trust-model) describes what the secret key can reach and what
-a host page must ensure.
+```sh
+docker compose exec vault-api node dist/admin.js issue-key \
+  --tenant 00000000-0000-4000-8000-000000000001 --mode test
+```
 
-## PCI DSS and deployment
+The command prints the key once. Keep it on your development server. Run your checkout
+at `http://localhost:3000` with the form at `http://localhost:5173` and the API at
+`http://localhost:8080`.
+Use this stack only for local development with test cards.
 
-The vault API, hosted fields, vault provider, and any backend that receives full card
-details are part of the payment flow you need to assess. Your deployment determines PCI
-DSS scope and compliance. Review network segmentation, key custody, access control, audit
-retention, and the systems that can affect the checkout. See the [deployment guide](infra/k8s/README.md)
-and the [PCI DSS standard](https://www.pcisecuritystandards.org/standards/pci-dss/).
+</details>
 
-For merchants, PCI DSS prohibits retaining the CVV after authorization, even in encrypted
-form. Lockbox caps the CVV reference lifetime at 60 minutes and deletes the CVV before a
-reveal returns the card; a reveal whose CVV cannot be deleted returns no card data. Your
-integration must ensure deletion by authorization completion across the provider, backend,
-and any other system that handles the code.
-[PCI SSC guidance on verification codes](https://www.pcisecuritystandards.org/faqs/1319/)
+## How a payment works
 
-The [security policy](SECURITY.md) describes the controls and how to report a security issue
-privately. Lockbox is available under the [MIT License](LICENSE).
+1. **Start a session.** Your backend authenticates the customer and requests a short-lived
+   session for that user. The React wallet SDK uses it to load the card form.
+2. **Save a card.** The [hosted fields](apps/hosted-fields) run in an iframe on a separate
+   origin and send card details directly to the [vault API](apps/vault-api). The checkout
+   receives a [card ID, brand, last four digits, and expiry](packages/types/src/iframe.ts).
+3. **Create a mandate.** After confirming the customer's approval, your backend records
+   the purchase details. Include `card_id` to select a saved card. Otherwise Lockbox
+   uses the customer's default card. Use `CvvCollector` if the verification code (CVV)
+   is missing or expired.
+4. **Reveal once.** Your backend requests a single-use token bound to the tenant, customer,
+   card, and mandate. When the backend redeems the token, Lockbox deletes the CVV and
+   records the reveal before returning the card details. Your backend submits the payment
+   to your processor.
+
+Keep the card number, CVV, and reveal token out of agent prompts, tool results, and logs.
+
+## Integration
+
+### Connect your backend
+
+Use the [HTTP API](apps/vault-api/src/routes/public-v2.ts) from any backend language.
+Each tenant needs a [server-side secret key](infra/k8s/README.md#commands-in-the-vault-pod).
+
+| Backend action          | Vault endpoint                                  |
+| ----------------------- | ----------------------------------------------- |
+| Start a browser session | `POST /api/v2/session`                          |
+| Create a mandate        | `POST /api/v2/mandate/create`                   |
+| Request a reveal token  | `POST /api/v2/wallet/request_card_reveal_token` |
+| Redeem the token        | `GET /api/v2/wallet/reveal_card_details`        |
+
+Send the authenticated customer's ID in `x-user-id` on all four requests. The three
+POST requests take the tenant key in `x-api-key`. The GET request takes the reveal
+token in `Authorization: Bearer <token>`. See the [request and response schemas](packages/types/src/api.ts)
+and [working example](e2e/tests/round-trip.spec.ts).
+
+### Embed the React form
+
+The [wallet SDK](packages/wallet) builds from source with the repository. Installing
+`@idan-rubin/lockbox-wallet` separately requires access to [GitHub Packages](https://github.com/users/idan-rubin/packages/npm/package/lockbox-wallet).
+
+Implement `POST /checkout/session` in your application. Derive the user ID from the
+signed-in customer, call the vault's `POST /api/v2/session` on the server, and return
+`{"client_token":"…"}` to the browser. Replace the example origins with your own.
+
+```tsx
+import { CollectForm, LockboxProvider } from '@idan-rubin/lockbox-wallet';
+import '@idan-rubin/lockbox-wallet/dist/index.css';
+
+async function getClientToken(): Promise<string> {
+  const response = await fetch('/checkout/session', { method: 'POST' });
+  if (!response.ok) throw new Error('Could not start a card session');
+  const { client_token } = await response.json();
+  return client_token;
+}
+
+export function SaveCard({ userId }: { userId: string }) {
+  return (
+    <LockboxProvider
+      userId={userId}
+      getClientToken={getClientToken}
+      fieldsUrl="https://fields.example.com"
+      apiUrl="https://vault.example.com"
+    >
+      <CollectForm />
+    </LockboxProvider>
+  );
+}
+```
+
+Show the customer which account will receive the card. The `onSuccess` callback on
+`CollectForm` receives the saved payment method. Use [`useLockbox().payments`](packages/wallet/src/provider.tsx)
+to list cards, select a default, or remove a card.
+
+## Deployment
+
+Build both services from source. The [hosted fields image](infra/k8s/README.md#images)
+embeds the vault URL and allowed checkout origins. Rebuild it when those origins change.
+
+- **New installation** — Follow the [Kubernetes guide](infra/k8s/README.md#production-deploys).
+  The production deployment uses TLS for PostgreSQL and Redis, and Vault Transit for
+  envelope encryption. Configure trusted proxies, network policies, and dedicated HTTPS
+  origins before rollout.
+- **Existing vault** — Read the [upgrade checklist](infra/k8s/README.md#before-the-first-deploy-over-a-vault-that-already-stores-cards)
+  before deploying over stored cards. Plan for [changes that require stopping the vault](infra/k8s/README.md#when-to-stop-the-vault).
+- **Operations** — Review [key rotation](infra/k8s/README.md#commands-in-the-vault-pod),
+  [retention](SECURITY.md#data-retention--purge-pci-dss-req-3), and
+  [monitoring](SECURITY.md#monitoring--incident-response-pci-dss-req-10-11).
+
+## Security
+
+> [!IMPORTANT]
+> A tenant secret key can access that tenant's stored cards. Your backend must verify
+> customer approval independently. Keep tenant keys and reveal tokens off the client.
+> The browser example in the test harness uses a test-only key.
+
+Read the [trust model](SECURITY.md#trust-model) and [host page requirements](SECURITY.md#host-pages-that-embed-the-card-form)
+before integrating. Use only synthetic card data in development, tests, and issue reports.
+[Report a vulnerability privately](SECURITY.md#reporting-a-security-issue).
+
+Lockbox uses envelope encryption for card numbers by default. With an external vault
+provider, the card record holds a reference to the provider's copy. Review the
+[storage and key management options](SECURITY.md#key-management-lifecycle-pci-dss-req-3).
+
+**PCI DSS scope depends on your deployment.** Include the hosted fields, vault API,
+vault provider, and any backend that handles revealed card details in your
+[PCI DSS assessment](https://www.pcisecuritystandards.org/standards/pci-dss/).
+Merchants must delete the CVV across all systems when authorization completes, even if
+it is encrypted. The 60-minute maximum lifetime of a CVV reference does not extend
+that deadline. See [CVV handling](SECURITY.md#cvv-handling) and the
+[PCI Security Standards Council guidance](https://www.pcisecuritystandards.org/faqs/1319/).
+
+## Contributing
+
+[Open an issue](https://github.com/idan-rubin/lockbox/issues) for a bug or feature request.
+For a code change, include a test that demonstrates the behavior and run the
+[CI checks](.github/workflows/ci.yml) locally.
+
+```sh
+pnpm audit --prod --audit-level high
+pnpm format:check
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+Run `pnpm e2e` for checkout changes. Lockbox is available under the [MIT License](LICENSE).
+
+[![CI](https://github.com/idan-rubin/lockbox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/idan-rubin/lockbox/actions/workflows/ci.yml)
