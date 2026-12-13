@@ -8,7 +8,7 @@
   "scripts": {
     "host": "vite",
     "e2e": "playwright test",
-    "typecheck": "node ../node_modules/typescript-native/bin/tsc --noEmit"
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@idan-rubin/lockbox-wallet": "workspace:*",

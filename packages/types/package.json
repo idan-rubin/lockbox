@@ -20,7 +20,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
     "clean": "rm -rf dist .turbo"
@@ -29,7 +29,6 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "tsup": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }
