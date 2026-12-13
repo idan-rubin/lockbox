@@ -180,21 +180,6 @@ async function record(
   await recordAdminEvent(audit, event, tenantId, reason, now());
 }
 
-/** Writes the audit row of a change. False when it could not be written. */
-async function recorded(
-  deps: KeyCommandDeps,
-  event: AuditEvent,
-  tenantId: string,
-  reason: string,
-): Promise<boolean> {
-  try {
-    await record(deps, event, tenantId, reason);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 interface NewSecretKey {
   id: string;
   /** The key itself. It exists here and in the one line the command prints, nowhere else. */
@@ -232,11 +217,20 @@ async function withdrawNewKey(
   command: KeyCommand,
   id: string,
   at: Date,
-  failed: { what: string; cause: unknown; rest?: string },
+  failed: { what: string; cause: unknown; rest?: string; rotationRecorded?: boolean },
 ): Promise<boolean> {
   const { what, cause, rest = '' } = failed;
   try {
-    await store.revokeApiKey(id, at);
+    if (failed.rotationRecorded) {
+      // A recorded rotation needs a matching revocation. The new key was never handed
+      // out, so withdrawing it must leave the tenant's other reveal tokens alone.
+      await store.applyAdminChange(
+        { event: 'api_key_revoked', keyId: id, expireTokens: false },
+        at,
+      );
+    } else {
+      await store.revokeApiKey(id, at);
+    }
   } catch (revokeFailure) {
     err(
       `${command}: ${what}, and the new key could not be revoked: ` +
@@ -340,9 +334,14 @@ async function rotateKey(
     }
   } catch (cause) {
     const what = `the end of key ${keyId} could not be ${step}`;
-    const revoked = await withdrawNewKey(deps, command, id, at, { what, cause, rest });
+    const revoked = await withdrawNewKey(deps, command, id, at, {
+      what,
+      cause,
+      rest,
+      rotationRecorded: true,
+    });
     // The rotation is on record, so the end of its new key is recorded too.
-    if (revoked && !(await recorded(deps, 'api_key_revoked', tenantId, `key=${id}`))) {
+    if (revoked && !(await flushAdminAudits(deps, tenantId))) {
       err(`${command}: the revocation of key ${id} could not be recorded`);
     }
     return 1;
@@ -391,7 +390,11 @@ async function revokeKey(
   const { store, now, out, err } = deps;
   const { command, keyId } = input;
   const at = now();
-  const changed = await store.applyAdminChange({ event: 'api_key_revoked', keyId }, at);
+  const result = await store.applyAdminChange(
+    { event: 'api_key_revoked', keyId, expireTokens: true },
+    at,
+  );
+  const { changed } = result;
   const key = await store.findApiKeyById(keyId);
   if (key === null || key.revokedAt === null) {
     err(`${command}: no key with id ${keyId}`);
@@ -400,7 +403,9 @@ async function revokeKey(
   const { tenantId } = key;
   // A reveal token does not name the key that asked for it, so every open one of the tenant
   // ends, on a rerun as well.
-  const revealTokensEnded = await store.expireRevealTokens(tenantId, at);
+  const revealTokensEnded = changed
+    ? result.revealTokensEnded
+    : await store.expireRevealTokens(tenantId, at);
   if (!(await flushAdminAudits(deps, tenantId))) {
     err(`${command}: key ${keyId} is revoked, but the audit record could not be written`);
     return 1;
@@ -425,7 +430,7 @@ async function setTenantStatus(
 ): Promise<number> {
   const { store, out, err } = deps;
   const { command, tenantId, status: wanted } = input;
-  const changed = await store.applyAdminChange(
+  const { changed } = await store.applyAdminChange(
     { event: 'tenant_status_changed', tenantId, status: wanted },
     deps.now(),
   );

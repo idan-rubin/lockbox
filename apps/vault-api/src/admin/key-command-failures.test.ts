@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { type AuditStore, InMemoryAuditStore } from '../audit/store.js';
 import { InMemoryStore } from '../store/memory.js';
-import type { ApiKeyRecord } from '../store/types.js';
+import type { AdminChange, AdminChangeResult, ApiKeyRecord } from '../store/types.js';
 import { FailingAuditStore, makeClock } from '../test-helpers.js';
 import { type KeyCommandInput, runKeyCommand } from './keys.js';
 
@@ -42,6 +42,13 @@ class FaultyStore extends InMemoryStore {
   override revokeApiKey(id: string, at: Date): Promise<boolean> {
     if (this.refuses('revokeApiKey')) return Promise.reject(statementFailure());
     return super.revokeApiKey(id, at);
+  }
+
+  override applyAdminChange(change: AdminChange, at: Date): Promise<AdminChangeResult> {
+    if (change.event === 'api_key_revoked' && this.refuses('revokeApiKey')) {
+      return Promise.reject(statementFailure());
+    }
+    return super.applyAdminChange(change, at);
   }
 
   override setApiKeyExpiry(id: string, at: Date): Promise<boolean> {
@@ -206,6 +213,9 @@ describe('rotate-key, when a statement fails after the new key is stored', () =>
         `is not shown, and key ${oldKeyId} is unchanged`,
       'Error: database error 57014',
       `rotate-key: the revocation of key ${fresh.id} could not be recorded`,
+    ]);
+    expect(await store.pendingAdminAudits(fresh.tenantId)).toMatchObject([
+      { event: 'api_key_revoked', reason: `key=${fresh.id}`, createdAt: clock.now() },
     ]);
   });
 

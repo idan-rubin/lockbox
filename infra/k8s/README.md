@@ -592,8 +592,10 @@ Before switching back to an earlier session token format or signer, the old data
 the local KMS or the old Redis, [stop the vault](#when-to-stop-the-vault) again.
 Reconcile any writes since the copy before switching databases.
 `rollout undo` restores the pod template only. Check the database, Redis and key
-settings in `lockbox-secrets` before restarting. If you switch Redis back, use a fresh
-session secret and omit the previous one. Restore the replica count after the rollback.
+settings in `lockbox-secrets` before restarting. Use a fresh session secret and omit the
+previous one when rolling back Redis or the session token format. Otherwise an unexpired
+session from the earlier release can become valid again. Restore the replica count after
+the rollback.
 If the earlier pods need connections the new network policies deny, remove those policies
 as well. The next deploy applies them again.
 

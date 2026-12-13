@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { adminAudit, type AdminChange, type PendingAdminAudit } from './types.js';
 import type {
+  AdminChangeResult,
   ApiKeyRecord,
   CardRecord,
   CardVaultRef,
@@ -100,22 +101,27 @@ export class InMemoryStore implements Store {
     return [...this.apiKeys.values()].find((key) => key.id === id);
   }
 
-  applyAdminChange(change: AdminChange, at: Date): Promise<boolean> {
+  applyAdminChange(change: AdminChange, at: Date): Promise<AdminChangeResult> {
+    const unchanged = { changed: false, revealTokensEnded: 0 };
     let tenantId: string;
     if (change.event === 'api_key_revoked') {
       const key = this.storedApiKey(change.keyId);
-      if (!key || key.revokedAt) return Promise.resolve(false);
+      if (!key || key.revokedAt) return Promise.resolve(unchanged);
       key.revokedAt = at;
       tenantId = key.tenantId;
     } else {
       const tenant = this.tenants.get(change.tenantId);
-      if (!tenant || tenant.status === change.status) return Promise.resolve(false);
+      if (!tenant || tenant.status === change.status) return Promise.resolve(unchanged);
       tenant.status = change.status;
       tenantId = change.tenantId;
     }
     const id = randomUUID();
     this.pendingAudits.set(id, { id, ...adminAudit(change, tenantId, at) });
-    return Promise.resolve(true);
+    const revealTokensEnded =
+      change.event === 'api_key_revoked' && change.expireTokens
+        ? this.endOpenTokens(tenantId, at)
+        : 0;
+    return Promise.resolve({ changed: true, revealTokensEnded });
   }
 
   pendingAdminAudits(tenantId: string | undefined, limit = 100): Promise<PendingAdminAudit[]> {
@@ -284,11 +290,15 @@ export class InMemoryStore implements Store {
   }
 
   expireRevealTokens(tenantId: string, at: Date): Promise<number> {
+    return Promise.resolve(this.endOpenTokens(tenantId, at));
+  }
+
+  private endOpenTokens(tenantId: string, at: Date): number {
     const open = [...this.revealTokens.values()].filter(
       (t) => t.tenantId === tenantId && !t.consumedAt && t.expiresAt.getTime() > at.getTime(),
     );
     for (const token of open) token.expiresAt = at;
-    return Promise.resolve(open.length);
+    return open.length;
   }
 
   purgeRevealTokens(cutoff: Date, limit: number): Promise<number> {

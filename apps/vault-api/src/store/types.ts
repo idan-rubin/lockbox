@@ -3,8 +3,13 @@ export type ApiKeyKind = 'secret' | 'public';
 export type TenantStatus = 'active' | 'suspended';
 
 export type AdminChange =
-  | { event: 'api_key_revoked'; keyId: string }
+  | { event: 'api_key_revoked'; keyId: string; expireTokens: boolean }
   | { event: 'tenant_status_changed'; tenantId: string; status: TenantStatus };
+
+export interface AdminChangeResult {
+  changed: boolean;
+  revealTokensEnded: number;
+}
 
 export interface PendingAdminAudit {
   id: string;
@@ -132,8 +137,8 @@ export interface Store {
   /** Null when the tenant has no row. */
   getTenantStatus(id: string): Promise<TenantStatus | null>;
 
-  /** Change a row and queue its audit event atomically. False for a missing or unchanged row. */
-  applyAdminChange(change: AdminChange, at: Date): Promise<boolean>;
+  /** Commit the change, any requested token expiry and its pending audit together. */
+  applyAdminChange(change: AdminChange, at: Date): Promise<AdminChangeResult>;
   /** Only scheduled maintenance requests pending events across all tenants. */
   pendingAdminAudits(tenantId: string | undefined, limit?: number): Promise<PendingAdminAudit[]>;
   acknowledgeAdminAudit(id: string): Promise<void>;

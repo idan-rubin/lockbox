@@ -13,6 +13,7 @@ import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { InMemoryStore } from '../store/memory.js';
 import { PostgresStore } from '../store/postgres.js';
+import { insertTestRevealToken } from '../store/test-tokens.js';
 import type { Store } from '../store/types.js';
 import { FailingAuditStore, makeClock, type TestClock, testConfig } from '../test-helpers.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
@@ -324,6 +325,34 @@ describe('admin changes in PostgreSQL', () => {
     ]);
   });
 
+  it('ends open reveal tokens even if the CLI stops immediately after the revocation commits', async () => {
+    const tenantId = randomUUID();
+    const { run, report, clock } = harness({ store });
+    const issued = await report<Issued>('issue-key', '--tenant', tenantId);
+    const tokenHash = randomUUID();
+    await insertTestRevealToken(store, {
+      tokenHash,
+      tenantId,
+      userId: 'user',
+      cardId: randomUUID(),
+      mandateId: randomUUID(),
+      createdAt: clock.now(),
+      expiresAt: new Date(clock.now().getTime() + HOUR_MS),
+      consumedAt: null,
+    });
+    const read = vi.spyOn(store, 'findApiKeyById').mockRejectedValueOnce(new Error('CLI stopped'));
+    try {
+      await expect(run('revoke-key', '--key-id', issued.keyId)).rejects.toThrow('CLI stopped');
+    } finally {
+      read.mockRestore();
+    }
+    expect((await store.findApiKeyById(issued.keyId))?.revokedAt).toEqual(clock.now());
+    expect((await store.getRevealToken(tokenHash))?.expiresAt).toEqual(clock.now());
+    expect(await store.pendingAdminAudits(tenantId)).toMatchObject([{ event: 'api_key_revoked' }]);
+    expect((await run('revoke-key', '--key-id', issued.keyId)).code).toBe(0);
+    expect(await store.pendingAdminAudits(tenantId)).toEqual([]);
+  });
+
   it('records a single event for concurrent requests for the same change', async () => {
     const tenantId = randomUUID();
     await store.ensureTenant(tenantId, tenantId);
@@ -332,7 +361,7 @@ describe('admin changes in PostgreSQL', () => {
       store.applyAdminChange(change, new Date()),
       store.applyAdminChange(change, new Date()),
     ]);
-    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(results.filter((result) => result.changed)).toHaveLength(1);
     expect(await store.pendingAdminAudits(tenantId)).toHaveLength(1);
     const { run } = harness({ store });
     expect(

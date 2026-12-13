@@ -11,6 +11,7 @@ import {
 import { databaseErrorCode } from '../errors.js';
 import { adminAudit, type AdminChange, type PendingAdminAudit } from './types.js';
 import type {
+  AdminChangeResult,
   ApiKeyKind,
   ApiKeyRecord,
   CardRecord,
@@ -138,7 +139,7 @@ export class PostgresStore implements Store {
     return row ? tenantStatus(row.status) : null;
   }
 
-  async applyAdminChange(change: AdminChange, at: Date): Promise<boolean> {
+  async applyAdminChange(change: AdminChange, at: Date): Promise<AdminChangeResult> {
     return this.db.transaction(async (tx) => {
       // Only the transaction that changes the row creates an event, even with concurrent retries.
       const [updated] =
@@ -153,9 +154,13 @@ export class PostgresStore implements Store {
               .set({ status: change.status })
               .where(and(eq(tenants.id, change.tenantId), ne(tenants.status, change.status)))
               .returning({ tenantId: tenants.id });
-      if (!updated) return false;
+      if (!updated) return { changed: false, revealTokensEnded: 0 };
       await tx.insert(pendingAdminAudits).values(adminAudit(change, updated.tenantId, at));
-      return true;
+      const revealTokensEnded =
+        change.event === 'api_key_revoked' && change.expireTokens
+          ? await this.endOpenTokens(tx, updated.tenantId, at)
+          : 0;
+      return { changed: true, revealTokensEnded };
     });
   }
 
@@ -362,8 +367,16 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
-  async expireRevealTokens(tenantId: string, at: Date): Promise<number> {
-    const ended = await this.db
+  expireRevealTokens(tenantId: string, at: Date): Promise<number> {
+    return this.endOpenTokens(this.db, tenantId, at);
+  }
+
+  private async endOpenTokens(
+    db: Pick<Database, 'update'>,
+    tenantId: string,
+    at: Date,
+  ): Promise<number> {
+    const ended = await db
       .update(revealTokens)
       .set({ expiresAt: at })
       .where(
