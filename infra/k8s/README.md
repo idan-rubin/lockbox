@@ -5,7 +5,66 @@ your chosen vault provider. Hosted fields serves card-entry forms on a separate 
 
 ## Images
 
-Built from the repo root:
+### Use a release
+
+Choose one [Lockbox release](https://github.com/idan-rubin/lockbox/releases) for both
+services. Each release includes Linux AMD64 and ARM64 images, CycloneDX software bills
+of materials, checksums, and an `images.txt` file with the two multi-platform registry
+digests. The React wallet SDK is versioned separately.
+
+To pull by digest, download `images.txt` from the release and run the following in its
+directory. If registry access requires a login, you can use the downloadable archives.
+
+```bash
+while read -r image; do docker pull "$image"; done < images.txt
+```
+
+To load images offline, download `SHA256SUMS` and both `.tar.gz` files for your platform
+into an empty directory. This Linux example uses version 0.1.0 on AMD64. Set
+`arch=arm64` for ARM64.
+
+```bash
+(
+  set -e
+  arch=amd64
+  for service in vault-api hosted-fields; do
+    archive="lockbox-${service}-0.1.0-linux-${arch}.tar.gz"
+    awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check -
+    docker load --input "$archive"
+  done
+)
+```
+
+Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.1.0-<arch>`.
+The registry also provides the version tag `:0.1.0` for both platforms.
+Pin the digests in `images.txt` for production. Follow the [upgrade checklist](#before-the-first-deploy-over-a-vault-that-already-stores-cards)
+before changing a running vault.
+
+### Configure hosted fields
+
+The release image requires two environment variables. Set them on the hosted fields
+container or in its Kubernetes Deployment. The container needs writable space at
+`/tmp` when the root filesystem is read-only. For example, with a local TLS proxy in
+front of port 5173, start the form with the following settings.
+
+```bash
+docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec \
+  --cap-drop=ALL --security-opt=no-new-privileges -p 127.0.0.1:5173:8080 \
+  -e VITE_VAULT_API_URL=https://api.lockbox.example \
+  -e VITE_ALLOWED_ORIGINS=https://app.example \
+  ghcr.io/idan-rubin/lockbox/hosted-fields:0.1.0
+```
+
+Use the image reference loaded from the archive if working offline. Set the vault's
+`LOCKBOX_IFRAME_ORIGIN` to the public form origin and `LOCKBOX_FRAME_ANCESTORS` to
+the checkout origins. Configure the vault's data stores and keys as described under
+[Kubernetes](#kubernetes).
+
+### Build from source
+
+From the repository root, you can set default origins at build time. The Compose
+stack and `scripts/deploy.sh` use this option. Container environment variables override
+these defaults at startup.
 
 ```bash
 docker build -f apps/vault-api/Dockerfile -t lockbox/vault-api .
@@ -15,13 +74,11 @@ docker build -f apps/hosted-fields/Dockerfile \
   -t lockbox/hosted-fields .
 ```
 
-- `VITE_*` are **build-time** (inlined into the bundle) — build per environment.
-- The hosted-fields build checks both build arguments before anything else and stops on a
-  value that is not a plain origin: `https://host[:port]` in lower case, with no path and no
-  wildcard. `http://localhost[:port]` and `http://127.0.0.1[:port]` are taken for a build that
-  runs on this machine. `VITE_VAULT_API_URL` is one origin. `VITE_ALLOWED_ORIGINS` is a list
-  of origins separated by commas, with no white space.
-- The build fills the two values into the response headers of the hosted-fields image
+- Hosted fields refuses to start with missing or invalid origins. Use lowercase
+  `https://host[:port]` with no path or wildcard. For local development only, use
+  `http://localhost[:port]` or `http://127.0.0.1[:port]`. `VITE_VAULT_API_URL` takes a
+  single origin. `VITE_ALLOWED_ORIGINS` takes a comma-separated list without spaces.
+- At startup the container uses the same values for the form and the response headers
   (`apps/hosted-fields/nginx-headers.sh`). Every response carries these headers, with the
   vault API origin in `connect-src` and the allowed origins in `frame-ancestors`. The policy
   is one header; it is wrapped here.
@@ -59,6 +116,37 @@ docker build -f apps/hosted-fields/Dockerfile \
   also when the scan fails.
 - Nothing here signs an image or records its provenance. Add that in your own pipeline when
   your deployment requires it.
+
+### Release a version
+
+The [container workflow](../../.github/workflows/containers.yml) checks that
+`apps/vault-api/package.json` and `apps/hosted-fields/package.json` share a version.
+Pull requests that change the packaging run a rehearsal. Both architectures build
+and run the images, test a card round trip in Chromium, scan the images, and export
+archives. The rehearsal loads those archives and checks their hashes, architecture,
+version and commit without publishing.
+
+To run the container tests locally after the [quickstart](../../README.md#quickstart),
+build from the repository root without origin defaults.
+
+```bash
+docker build -t lockbox/vault-api:test -f apps/vault-api/Dockerfile .
+docker build -t lockbox/hosted-fields:test -f apps/hosted-fields/Dockerfile .
+bash scripts/smoke-images.sh lockbox/vault-api:test lockbox/hosted-fields:test --e2e
+```
+
+To publish, wait for CI on the chosen `main` commit to pass. Push its matching
+`vX.Y.Z` tag. The workflow publishes the scanned images to GHCR and attaches the
+archives, checksums, registry digests and bills of materials to the GitHub Release.
+For the first release, verify both packages' visibility in GitHub Packages and
+test anonymous pulls before advertising public registry access. The `wallet-v*`
+tags run the separate wallet workflow.
+
+The workflow creates a draft before pushing the images. If publication stops,
+inspect the draft and both registry packages. Delete an incomplete draft and
+retry only after confirming that no image tags were pushed for that version.
+If any tags were pushed, keep the draft for investigation and use a new patch
+version for the next release.
 
 ## Local stack
 
@@ -104,9 +192,9 @@ commands above generate both.
 
 - Serve hosted fields on a dedicated HTTPS origin and include it in
   `LOCKBOX_IFRAME_ORIGIN`. Use the actual embedding app origins for `LOCKBOX_FRAME_ANCESTORS`.
-- At image build time, set `VITE_VAULT_API_URL` to the vault API and
-  `VITE_ALLOWED_ORIGINS` to the comma-separated embedding origins. The hosted-fields
-  image uses these values for the browser bundle and nginx Content Security Policy.
+- For the prebuilt hosted fields image, add `VITE_VAULT_API_URL` and `VITE_ALLOWED_ORIGINS`
+  to the pod environment as described under [Configure hosted fields](#configure-hosted-fields).
+  Restart the pods after changing the origins.
 - `./scripts/deploy.sh prod` uses envelope encryption with Vault Transit. It refuses an
   existing `provider-backed` vault because its external references cannot be read as
   envelopes. Migrate those cards and the vault to envelope storage separately before

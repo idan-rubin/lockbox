@@ -45,7 +45,7 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 ## Host pages that embed the card form
 
 - **[code]** The card form accepts messages only from the window that embeds it, and only from
-  an origin in the list it was built with. It trusts the first initialisation message from
+  an origin in the configured allowlist. It trusts the first initialisation message from
   such an origin: the session token in that message decides which user a card is saved for,
   and from then on the form takes commands from that origin only. The form shows the card
   fields. It does not show the account.

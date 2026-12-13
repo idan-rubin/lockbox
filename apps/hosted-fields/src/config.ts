@@ -1,25 +1,35 @@
-const DEFAULT_API = 'http://localhost:8080';
-const DEFAULT_ALLOWED = 'http://localhost:3000';
+// The image supplies these two values in the uncached HTML. Vite can still
+// serve the fields directly for development and standalone builds.
+const api = document.querySelector<HTMLMetaElement>('meta[name="lockbox-api"]')?.content;
+const origins = document.querySelector<HTMLMetaElement>('meta[name="lockbox-origins"]')?.content;
+const runtime = Boolean(api || origins);
+const rawApi = runtime
+  ? api
+  : (import.meta.env.VITE_VAULT_API_URL ?? (import.meta.env.DEV ? 'http://localhost:8080' : ''));
+const rawOrigins = runtime
+  ? origins
+  : (import.meta.env.VITE_ALLOWED_ORIGINS ?? (import.meta.env.DEV ? 'http://localhost:3000' : ''));
 
-const rawApiUrl = import.meta.env.VITE_VAULT_API_URL ?? DEFAULT_API;
-const rawAllowed = import.meta.env.VITE_ALLOWED_ORIGINS ?? DEFAULT_ALLOWED;
-
-const isHttps = (url: string) => url.startsWith('https://');
-
-if (import.meta.env.PROD) {
-  if (!import.meta.env.VITE_VAULT_API_URL || !import.meta.env.VITE_ALLOWED_ORIGINS) {
-    throw new Error(
-      'VITE_VAULT_API_URL and VITE_ALLOWED_ORIGINS are required for production builds',
-    );
-  }
-  if (!isHttps(rawApiUrl) || !rawAllowed.split(',').every((o) => isHttps(o.trim()))) {
-    throw new Error('Production VITE_VAULT_API_URL and VITE_ALLOWED_ORIGINS must be https origins');
-  }
+if (!rawApi || !rawOrigins) {
+  throw new Error('VITE_VAULT_API_URL and VITE_ALLOWED_ORIGINS are required');
 }
 
-export const VAULT_API_URL: string = rawApiUrl;
+function loopback(host: string) {
+  return host === 'localhost' || host === '127.0.0.1';
+}
 
-export const ALLOWED_ORIGINS: string[] = rawAllowed
-  .split(',')
-  .map((origin) => origin.trim())
-  .filter((origin) => origin.length > 0);
+function origin(value: string): string {
+  const url = new URL(value);
+  const local = loopback(location.hostname) && loopback(url.hostname) && url.protocol === 'http:';
+  const defaultPort = url.protocol === 'https:' ? '443' : '80';
+  if (
+    (url.protocol !== 'https:' && !local) ||
+    (value !== url.origin && (url.port || value !== `${url.origin}:${defaultPort}`))
+  ) {
+    throw new Error('Expected a plain HTTPS origin or a local development origin');
+  }
+  return url.origin;
+}
+
+export const VAULT_API_URL = origin(rawApi);
+export const ALLOWED_ORIGINS = rawOrigins.split(',').map(origin);

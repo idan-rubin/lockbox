@@ -1,13 +1,13 @@
 #!/bin/sh
 # Prints nginx-headers.conf with the two per-environment values of its Content-Security-Policy
-# filled in from the build arguments of the image:
+# filled in from the container environment.
 #   VITE_VAULT_API_URL    one origin, the vault API the fields post to    -> connect-src
 #   VITE_ALLOWED_ORIGINS  the origins allowed to embed the fields,
 #                         one comma between two, no white space           -> frame-ancestors
 #
 # Both values land inside a quoted nginx header value. A quote, a semicolon or a line break
 # there would end the directive or the header, and what follows would be served as policy.
-# So every entry has to be a plain origin, and the build stops on anything else:
+# Only plain origins are allowed.
 #   https://host[:port]
 #   http://localhost[:port] or http://127.0.0.1[:port], for a build that runs on this machine
 #
@@ -57,9 +57,9 @@ template="$1"
 [ -f "$template" ] || fail "no such file: $template"
 
 [ -n "${VITE_VAULT_API_URL-}" ] ||
-  fail 'VITE_VAULT_API_URL is not set. Pass the vault API origin as a build argument.'
+  fail 'VITE_VAULT_API_URL is not set. Supply the vault API origin.'
 [ -n "${VITE_ALLOWED_ORIGINS-}" ] ||
-  fail 'VITE_ALLOWED_ORIGINS is not set. Pass the embedding origins as a build argument.'
+  fail 'VITE_ALLOWED_ORIGINS is not set. Supply the embedding origins.'
 
 is_origin "$VITE_VAULT_API_URL" ||
   fail "VITE_VAULT_API_URL must be one plain origin: $PLAIN_ORIGIN."
