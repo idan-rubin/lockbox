@@ -131,8 +131,10 @@ to list cards, select a default, or remove a card.
 
 ## Deployment
 
-Build both services from source. The [hosted fields image](infra/k8s/README.md#images)
-embeds the vault URL and allowed checkout origins. Rebuild it when those origins change.
+Run the vault API and hosted fields from a matching pair of [release images](https://github.com/idan-rubin/lockbox/releases)
+or [build them locally](infra/k8s/README.md#images). Configure the vault URL and allowed
+checkout origins when the hosted fields container starts. The same image can serve
+different environments.
 
 - **New installation** — Follow the [Kubernetes guide](infra/k8s/README.md#production-deploys).
   The production deployment uses TLS for PostgreSQL and Redis, and Vault Transit for

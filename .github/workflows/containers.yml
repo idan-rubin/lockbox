@@ -1,0 +1,163 @@
+name: Container release
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/containers.yml'
+      - 'apps/*/Dockerfile'
+      - 'apps/hosted-fields/**'
+      - 'apps/*/package.json'
+      - 'e2e/**'
+      - 'scripts/smoke-images.sh'
+      - 'scripts/publish-images.sh'
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: containers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_ROOT: ghcr.io/${{ github.repository }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check both service versions
+        id: check
+        shell: bash
+        run: |
+          version=$(jq -er .version apps/vault-api/package.json)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            { echo 'Expected a stable version in X.Y.Z format.'; exit 1; }
+          jq -e --arg v "$version" '.version == $v' apps/hosted-fields/package.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require a matching tag and successful main CI for this commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.check.outputs.version }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" == "v$VERSION" ]] ||
+            { echo "Both services must match the release tag."; exit 1; }
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          result=$(gh api "$runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+          [[ "$result" == success ]] || { echo "Wait for main CI to pass before releasing."; exit 1; }
+
+  package:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build native images
+        run: |
+          for service in vault-api hosted-fields; do
+            docker buildx build --load --platform "linux/$ARCH" --provenance=false \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.licenses=MIT" \
+              -t "$IMAGE_ROOT/$service:$VERSION-$ARCH" -f "apps/$service/Dockerfile" .
+          done
+      - name: Test both containers and run the browser checkout
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm turbo run build --filter=@idan-rubin/lockbox-wallet
+          pnpm --filter @lockbox/e2e exec playwright install --with-deps chromium
+          bash scripts/smoke-images.sh "$IMAGE_ROOT/vault-api:$VERSION-$ARCH" \
+            "$IMAGE_ROOT/hosted-fields:$VERSION-$ARCH" --e2e
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: v0.70.0
+      - name: Scan and export the tested images
+        run: |
+          mkdir release
+          for service in vault-api hosted-fields; do
+            image="$IMAGE_ROOT/$service:$VERSION-$ARCH"
+            file="release/lockbox-$service-$VERSION-linux-$ARCH"
+            trivy image --image-src docker --scanners vuln --ignore-unfixed \
+              --severity HIGH,CRITICAL --exit-code 1 "$image"
+            trivy image --image-src docker --format cyclonedx --output "$file.cdx.json" "$image"
+            docker save "$image" | gzip -1 > "$file.tar.gz"
+          done
+          cd release
+          sha256sum *.tar.gz *.cdx.json > "SHA256SUMS-$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: containers-${{ matrix.arch }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  rehearsal:
+    if: github.event_name == 'pull_request'
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load and verify both platforms without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash scripts/publish-images.sh --verify
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Publish the verified artifacts and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash scripts/publish-images.sh

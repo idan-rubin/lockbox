@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build context is the repo root: docker build -f apps/hosted-fields/Dockerfile .
-# VITE_* values are inlined at BUILD time — pass them as build args per environment.
+# Set VITE_VAULT_API_URL and VITE_ALLOWED_ORIGINS at startup or pass both as build args.
 # Base images are pinned by digest (resolved via `docker buildx imagetools inspect`);
 # Dependabot (docker ecosystem) keeps the tag+digest current.
 FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
@@ -8,19 +8,7 @@ WORKDIR /repo
 COPY package.json ./
 RUN npm install --global --ignore-scripts "$(node -p "require('./package.json').packageManager")"
 
-ARG VITE_VAULT_API_URL=http://localhost:8080
-ARG VITE_ALLOWED_ORIGINS=http://localhost:3000
-ENV VITE_VAULT_API_URL=$VITE_VAULT_API_URL
-ENV VITE_ALLOWED_ORIGINS=$VITE_ALLOWED_ORIGINS
-
 COPY . .
-
-# The same two build args go into the Content-Security-Policy nginx sends: connect-src takes
-# the vault origin the fields POST to, frame-ancestors the embedding apps. The script stops
-# the build, before anything else is built, on a value that is not a plain origin.
-RUN sh apps/hosted-fields/nginx-headers.sh apps/hosted-fields/nginx-headers.conf \
-      > apps/hosted-fields/nginx-headers.runtime.conf
-
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @lockbox/types build && pnpm --filter @lockbox/hosted-fields build
 
@@ -31,7 +19,20 @@ FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c68
 USER root
 RUN apk upgrade --no-cache
 USER 101
-COPY --from=build /repo/apps/hosted-fields/dist /usr/share/nginx/html
-COPY --from=build /repo/apps/hosted-fields/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /repo/apps/hosted-fields/nginx-headers.runtime.conf /etc/nginx/lockbox-headers.conf
+COPY --from=build /repo/apps/hosted-fields/dist/assets /usr/share/nginx/html/assets
+COPY --from=build /repo/apps/hosted-fields/dist/index.html /etc/lockbox/index.html
+COPY apps/hosted-fields/nginx.conf /etc/nginx/conf.d/default.conf
+COPY apps/hosted-fields/nginx-headers.conf apps/hosted-fields/nginx-headers.sh apps/hosted-fields/start.sh /etc/lockbox/
+
+# Compose and deploy.sh can still supply validated defaults. Keep these in the
+# runtime stage so the same hashed assets work with any pair of origins.
+ARG VITE_VAULT_API_URL
+ARG VITE_ALLOWED_ORIGINS
+ENV VITE_VAULT_API_URL=$VITE_VAULT_API_URL \
+    VITE_ALLOWED_ORIGINS=$VITE_ALLOWED_ORIGINS
+RUN if [ -n "$VITE_VAULT_API_URL$VITE_ALLOWED_ORIGINS" ]; then \
+      sh /etc/lockbox/nginx-headers.sh /etc/lockbox/nginx-headers.conf >/dev/null; \
+    fi
 EXPOSE 8080
+ENTRYPOINT ["/bin/sh", "/etc/lockbox/start.sh", "/tmp/lockbox"]
+CMD ["nginx", "-g", "daemon off;"]

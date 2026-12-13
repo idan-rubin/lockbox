@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -120,6 +122,7 @@ describe('the Docker build context', () => {
       'apps/hosted-fields/nginx.conf',
       'apps/hosted-fields/nginx-headers.conf',
       'apps/hosted-fields/nginx-headers.sh',
+      'apps/hosted-fields/start.sh',
     ];
     expect(context(read)).toEqual(read);
   });
@@ -137,7 +140,7 @@ describe('docker-compose.yml', () => {
 });
 
 describe('the hosted-fields web server', () => {
-  const HEADERS = 'include /etc/nginx/lockbox-headers.conf;';
+  const HEADERS = 'include /tmp/lockbox/headers.conf;';
   const directives = (text: string[]) =>
     text.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
   const server = block(lines('apps/hosted-fields/nginx.conf'), 'server {');
@@ -167,6 +170,7 @@ describe('the hosted-fields web server', () => {
   it('sends those headers from the server and from each location that adds its own', () => {
     const top = directives(server.filter((line) => /^ {2}\S/.test(line)));
     expect(top).toContain(HEADERS);
+    expect(top).toContain('root /tmp/lockbox/html;');
     expect(top.filter((line) => line.startsWith('add_header '))).toEqual([]);
     expect(top.filter((line) => line.startsWith('location '))).toEqual([
       'location /assets/ {',
@@ -184,29 +188,82 @@ describe('the hosted-fields web server', () => {
     // A missing asset is a 404, not the document. The caching header has no `always`, so that
     // 404 goes without it; nginx adds it once it has found the file.
     expect(location('/assets/').slice(1)).toEqual([
+      'root /usr/share/nginx/html;',
       'add_header Cross-Origin-Resource-Policy "same-origin" always;',
       'add_header Cache-Control "public, max-age=31536000, immutable";',
       'try_files $uri =404;',
     ]);
   });
 
-  it('ships the header file that nginx-headers.sh checked and filled in, not the template', () => {
-    // The template holds example origins: served as it is, its policy lets the fields neither
-    // post to the vault nor be embedded.
-    const TEMPLATE = 'apps/hosted-fields/nginx-headers.conf';
-    const FILLED_IN = 'apps/hosted-fields/nginx-headers.runtime.conf';
+  it('accepts deployment defaults only after Vite has built the shared assets', () => {
     const dockerfile = read('apps/hosted-fields/Dockerfile');
-    // One entry for each instruction: a line that ends in a backslash goes on in the next one.
-    const instructions = directives(dockerfile.replace(/\s*\\\n\s*/g, ' ').split('\n'));
+    const runtime = dockerfile.indexOf(' AS runtime');
+    expect(runtime).toBeGreaterThan(0);
+    expect(directives(dockerfile.slice(0, runtime).split('\n')).join(' ')).not.toContain('VITE_');
+    expect(dockerfile).toContain('ENTRYPOINT ["/bin/sh", "/etc/lockbox/start.sh", "/tmp/lockbox"]');
+  });
 
-    // The script writes to a path under the one working directory, and the image takes that
-    // very file. Nothing else in the build names the template, the filled-in file or its place.
-    expect(instructions.filter((line) => line.startsWith('WORKDIR '))).toEqual(['WORKDIR /repo']);
-    expect(instructions.filter((line) => /nginx-headers|lockbox-headers/.test(line))).toEqual([
-      `RUN sh apps/hosted-fields/nginx-headers.sh ${TEMPLATE} > ${FILLED_IN}`,
-      `COPY --from=build /repo/${FILLED_IN} /etc/nginx/lockbox-headers.conf`,
-    ]);
-    expect(dockerfile).not.toMatch(/\bsed\b/);
+  function start(dir: string, api: string, allowed: string) {
+    return spawnSync(
+      'sh',
+      [join(REPO_ROOT, 'apps/hosted-fields/start.sh'), dir, 'sh', '-c', 'echo started'],
+      {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, VITE_VAULT_API_URL: api, VITE_ALLOWED_ORIGINS: allowed },
+      },
+    );
+  }
+
+  it('renders matching policy and form settings on every startup', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lockbox-fields-'));
+    try {
+      for (const [api, allowed] of [
+        ['https://vault.example.org', 'https://shop.example.org,https://second.example.org:8443'],
+        ['http://localhost:8080', 'http://localhost:3000'],
+      ] as const) {
+        const result = start(dir, api, allowed);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe('started\n');
+        const headers = readFileSync(join(dir, 'headers.conf'), 'utf8');
+        expect(headers).toContain(
+          `connect-src 'self' ${api}; frame-ancestors ${allowed.replaceAll(',', ' ')};`,
+        );
+        const html = readFileSync(join(dir, 'html/index.html'), 'utf8');
+        expect(html).toBe(
+          read('apps/hosted-fields/index.html')
+            .replace('name="lockbox-api" content=""', `name="lockbox-api" content="${api}"`)
+            .replace(
+              'name="lockbox-origins" content=""',
+              `name="lockbox-origins" content="${allowed}"`,
+            ),
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to start without both valid origins, even with a previous configuration', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lockbox-fields-'));
+    const api = 'https://vault.example.org';
+    const checkout = 'https://shop.example.org';
+    try {
+      expect(start(dir, api, checkout).status).toBe(0);
+      for (const [url, origins] of [
+        ['', checkout],
+        [api, ''],
+        [`${api}/path`, checkout],
+        [api, `${checkout},*`],
+        [api, `${checkout}" onload="bad`],
+      ] as const) {
+        const result = start(dir, url, origins);
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toContain('VITE_');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
