@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { PostgresStore } from './postgres.js';
+import { insertTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './types.js';
 
 let store: PostgresStore;
@@ -60,6 +61,54 @@ describe('PostgresStore', () => {
     expect(found?.tenantId).toBe(tenantId);
   });
 
+  it('stores the ranges of a key as one comma separated value and reads a hand-written one', async () => {
+    const id = randomUUID();
+    const ranges = ['203.0.113.0/24', '2001:db8::/32'];
+    await store.insertApiKey({
+      id,
+      tenantId,
+      kind: 'secret',
+      keyHash: 'hash-with-ranges',
+      mode: 'test',
+      allowedCidrs: ranges,
+    });
+    const stored = () => db.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, id));
+    expect((await stored())[0]?.allowedCidrs).toBe('203.0.113.0/24,2001:db8::/32');
+
+    await db
+      .update(schema.apiKeys)
+      .set({ allowedCidrs: ' 203.0.113.0/24 , ,2001:db8::/32' })
+      .where(eq(schema.apiKeys.id, id));
+    expect((await store.findApiKeyById(id))?.allowedCidrs).toEqual(ranges);
+  });
+
+  it('stores the name of a new tenant and keeps the name of an existing one', async () => {
+    const id = randomUUID();
+    const named = () => db.select().from(schema.tenants).where(eq(schema.tenants.id, id));
+    await store.ensureTenant(id, 'first name');
+    expect(await named()).toMatchObject([{ id, name: 'first name', status: 'active' }]);
+    await store.ensureTenant(id, 'second name');
+    expect(await named()).toMatchObject([{ id, name: 'first name', status: 'active' }]);
+  });
+
+  it('reads a tenant status it does not know as suspended, never as active', async () => {
+    const id = randomUUID();
+    const keyId = randomUUID();
+    await store.insertApiKey({
+      id: keyId,
+      tenantId: id,
+      kind: 'secret',
+      keyHash: 'hash-of-a-closed-tenant',
+      mode: 'test',
+    });
+    await db.update(schema.tenants).set({ status: 'closed' }).where(eq(schema.tenants.id, id));
+    expect(await store.getTenantStatus(id)).toBe('suspended');
+    expect((await store.findApiKeyById(keyId))?.tenantStatus).toBe('suspended');
+    expect((await store.findApiKeyByHash('hash-of-a-closed-tenant'))?.tenantStatus).toBe(
+      'suspended',
+    );
+  });
+
   it('inserts, lists, and resolves the default card', async () => {
     const card = makeCard({ isDefault: true });
     await store.insertCard(card);
@@ -70,7 +119,7 @@ describe('PostgresStore', () => {
     expect(def?.id).toBe(card.id);
   });
 
-  it('deactivates a card, crypto-shreds its vault ref, and refuses a second deactivation', async () => {
+  it('deactivates a card, clears its stored record, and refuses a second deactivation', async () => {
     const card = makeCard({ vaultRef: 'envelope-bundle' });
     await store.insertCard(card);
     expect(await store.deactivateCard(tenantId, 'user-1', card.id)).toBe(true);
@@ -116,7 +165,15 @@ describe('PostgresStore', () => {
       consumedAt: null,
       createdAt: new Date(),
     };
-    await store.insertRevealToken(token);
+    await insertTestRevealToken(store, token);
+    // A token that wins the race protects its mandate even from a stale delete query.
+    await expect(
+      db.delete(schema.mandates).where(eq(schema.mandates.id, token.mandateId)),
+    ).rejects.toMatchObject({ cause: { code: '23503' } });
+    // An unrelated insert error must not be mistaken for a mandate that disappeared.
+    await expect(store.insertRevealToken(token)).rejects.toMatchObject({
+      cause: { code: '23505' },
+    });
     expect((await store.getRevealToken('tok-1'))?.consumedAt).toBeNull();
     expect(await store.consumeRevealToken('tok-1', 'user-1', new Date())).not.toBeNull();
     // Single-use: a second consume returns null.

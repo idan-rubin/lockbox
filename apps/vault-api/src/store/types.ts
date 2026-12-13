@@ -1,11 +1,58 @@
 export type ApiKeyKind = 'secret' | 'public';
 
+export type TenantStatus = 'active' | 'suspended';
+
+export type AdminChange =
+  | { event: 'api_key_revoked'; keyId: string; expireTokens: boolean }
+  | { event: 'tenant_status_changed'; tenantId: string; status: TenantStatus };
+
+export interface AdminChangeResult {
+  changed: boolean;
+  revealTokensEnded: number;
+}
+
+export interface PendingAdminAudit {
+  id: string;
+  tenantId: string;
+  event: AdminChange['event'];
+  reason: string;
+  createdAt: Date;
+}
+
+export function adminAudit(change: AdminChange, tenantId: string, createdAt: Date) {
+  return {
+    tenantId,
+    event: change.event,
+    reason: change.event === 'api_key_revoked' ? `key=${change.keyId}` : `status=${change.status}`,
+    createdAt,
+  };
+}
+
 export interface ApiKeyRecord {
   id: string;
   tenantId: string;
   kind: ApiKeyKind;
   keyHash: string;
   mode: string;
+  createdAt: Date;
+  revokedAt: Date | null;
+  expiresAt: Date | null;
+  /** Address ranges the key may be used from. Null allows any address. */
+  allowedCidrs: string[] | null;
+  /** The status of the key's tenant. Null when the tenant has no row. */
+  tenantStatus: TenantStatus | null;
+}
+
+/** A key as it is inserted. The store gives it a creation time when none is set. */
+export interface NewApiKey {
+  id: string;
+  tenantId: string;
+  kind: ApiKeyKind;
+  keyHash: string;
+  mode: string;
+  createdAt?: Date;
+  expiresAt?: Date | null;
+  allowedCidrs?: string[] | null;
 }
 
 export interface CardRecord {
@@ -28,6 +75,13 @@ export interface CardRecord {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** A stored card's vault reference, as key maintenance reads it. */
+export interface CardVaultRef {
+  id: string;
+  tenantId: string;
+  vaultRef: string;
 }
 
 export interface MandateRecord {
@@ -64,8 +118,30 @@ export interface RevealTokenRecord {
  * Every read/write is scoped by `tenantId` — never trust `userId` alone for isolation.
  */
 export interface Store {
+  /** The key with this hash, also when it is revoked or expired. The caller decides on those. */
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
-  insertApiKey(key: ApiKeyRecord): Promise<void>;
+  findApiKeyById(id: string): Promise<ApiKeyRecord | null>;
+  /** Every key of the tenant, the oldest first. */
+  listApiKeys(tenantId: string): Promise<ApiKeyRecord[]>;
+  /** Inserts the key and gives its tenant a row, named by its id, when it has none. */
+  insertApiKey(key: NewApiKey): Promise<void>;
+  /** True when it changed a row. A key that is already revoked keeps its first date. */
+  revokeApiKey(id: string, at: Date): Promise<boolean>;
+  /** True when it changed a row. An expiry that is already set is never moved later. */
+  setApiKeyExpiry(id: string, at: Date): Promise<boolean>;
+
+  /** Creates the tenant's row when it is missing. An existing row is never changed. */
+  ensureTenant(id: string, name: string): Promise<void>;
+  /** True when the tenant has a row. */
+  setTenantStatus(id: string, status: TenantStatus): Promise<boolean>;
+  /** Null when the tenant has no row. */
+  getTenantStatus(id: string): Promise<TenantStatus | null>;
+
+  /** Commit the change, any requested token expiry and its pending audit together. */
+  applyAdminChange(change: AdminChange, at: Date): Promise<AdminChangeResult>;
+  /** Only scheduled maintenance requests pending events across all tenants. */
+  pendingAdminAudits(tenantId: string | undefined, limit?: number): Promise<PendingAdminAudit[]>;
+  acknowledgeAdminAudit(id: string): Promise<void>;
 
   insertCard(card: CardRecord): Promise<void>;
   getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null>;
@@ -73,14 +149,23 @@ export interface Store {
   listActiveCards(tenantId: string, userId: string): Promise<CardRecord[]>;
   getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null>;
   setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void>;
-  /** Soft-delete + crypto-shred a card: mark inactive and clear the stored vault reference. */
+  /**
+   * Delete a card: mark its row inactive and clear its vault reference, the cardholder's name,
+   * email and billing address, the last four digits and the expiry. The row itself stays until
+   * the retention purge. Copies in database logs and backups are not touched.
+   */
   deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
+  /** Key maintenance only: every tenant's cards that still hold a vault reference, by id. */
+  listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]>;
+  /** Swap a card's vault reference, only while it still holds `from`. */
+  replaceCardVaultRef(tenantId: string, cardId: string, from: string, to: string): Promise<boolean>;
 
   insertMandate(mandate: MandateRecord): Promise<void>;
   getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;
   consumeMandate(tenantId: string, mandateId: string, now: Date): Promise<MandateRecord | null>;
 
-  insertRevealToken(token: RevealTokenRecord): Promise<void>;
+  /** False if retention removed the mandate before this token could be saved. */
+  insertRevealToken(token: RevealTokenRecord): Promise<boolean>;
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null>;
   /** Atomically consume a single-use token bound to userId. Returns the row on success, else null. */
   consumeRevealToken(
@@ -88,6 +173,20 @@ export interface Store {
     userId: string,
     now: Date,
   ): Promise<RevealTokenRecord | null>;
+  /**
+   * Ends the tenant's open reveal tokens at `at`: those that are not consumed and expire
+   * later. Answers how many it ended.
+   */
+  expireRevealTokens(tenantId: string, at: Date): Promise<number>;
+
+  // Retention purge. Each call deletes at most `limit` rows, the oldest first, and answers
+  // how many it deleted. Each one checks its references before deleting.
+  /** Reveal tokens that expired before `cutoff`. */
+  purgeRevealTokens(cutoff: Date, limit: number): Promise<number>;
+  /** Mandates created before `cutoff` that no reveal token names. */
+  purgeMandates(cutoff: Date, limit: number): Promise<number>;
+  /** Deleted cards last updated before `cutoff` that no mandate or reveal token names. */
+  purgeInactiveCards(cutoff: Date, limit: number): Promise<number>;
 
   ping(): Promise<boolean>;
 }

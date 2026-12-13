@@ -30,6 +30,9 @@ export const apiKeys = pgTable(
     mode: text('mode').notNull().default('live'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** Comma separated address ranges the key may be used from; null allows any address. */
+    allowedCidrs: text('allowed_cidrs'),
   },
   (t) => [uniqueIndex('api_keys_key_hash_idx').on(t.keyHash)],
 );
@@ -65,48 +68,81 @@ export const cards = pgTable(
     uniqueIndex('cards_one_default_idx')
       .on(t.tenantId, t.userId)
       .where(sql`${t.isDefault} = true`),
+    // The retention purge takes deleted cards in the order of their last update.
+    index('cards_inactive_updated_idx')
+      .on(t.updatedAt)
+      .where(sql`${t.isActive} = false`),
   ],
 );
 
 /** Per-transaction authorization (lightweight; mirrors the legacy vault's mandate). */
-export const mandates = pgTable('mandates', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  tenantId: uuid('tenant_id').notNull(),
-  userId: text('user_id').notNull(),
-  /** Optional: the specific card this mandate authorizes; reveal is bound to it when set. */
-  cardId: uuid('card_id'),
-  product: text('product').notNull(),
-  price: numeric('price', { precision: 15, scale: 2 }).notNull(),
-  currency: text('currency').notNull(),
-  merchant: text('merchant').notNull(),
-  merchantLink: text('merchant_link').notNull(),
-  productDescription: text('product_description').notNull(),
-  mode: text('mode').notNull(),
-  requestId: uuid('request_id').notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  /** Set when a reveal succeeds against this mandate; a mandate authorizes at most one reveal. */
-  consumedAt: timestamp('consumed_at', { withTimezone: true }),
-});
-
-/** Single-use card-reveal tokens. Stored hashed; bound to (tenant, user, mandate, card). */
-export const revealTokens = pgTable('reveal_tokens', {
-  tokenHash: text('token_hash').primaryKey(),
-  tenantId: uuid('tenant_id').notNull(),
-  userId: text('user_id').notNull(),
-  mandateId: uuid('mandate_id').notNull(),
-  cardId: uuid('card_id').notNull(),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-  consumedAt: timestamp('consumed_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
-
-// Append-only reveal audit trail (PCI-DSS Req 10). Insert-only; never carries PAN/CVV/token.
-export const revealEvents = pgTable(
-  'reveal_events',
+export const mandates = pgTable(
+  'mandates',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     tenantId: uuid('tenant_id').notNull(),
     userId: text('user_id').notNull(),
+    /** Optional: the specific card this mandate authorizes; reveal is bound to it when set. */
+    cardId: uuid('card_id'),
+    product: text('product').notNull(),
+    price: numeric('price', { precision: 15, scale: 2 }).notNull(),
+    currency: text('currency').notNull(),
+    merchant: text('merchant').notNull(),
+    merchantLink: text('merchant_link').notNull(),
+    productDescription: text('product_description').notNull(),
+    mode: text('mode').notNull(),
+    requestId: uuid('request_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Set when a reveal succeeds against this mandate; a mandate authorizes at most one reveal. */
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  },
+  // The retention purge takes mandates by age, and looks up the mandates of a card.
+  (t) => [index('mandates_created_idx').on(t.createdAt), index('mandates_card_idx').on(t.cardId)],
+);
+
+/** Single-use card-reveal tokens. Stored hashed; bound to (tenant, user, mandate, card). */
+export const revealTokens = pgTable(
+  'reveal_tokens',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: text('user_id').notNull(),
+    mandateId: uuid('mandate_id')
+      .notNull()
+      .references(() => mandates.id),
+    cardId: uuid('card_id').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  // The retention purge takes tokens by expiry, and looks up the tokens of a mandate or a card.
+  (t) => [
+    index('reveal_tokens_expires_idx').on(t.expiresAt),
+    index('reveal_tokens_mandate_idx').on(t.mandateId),
+    index('reveal_tokens_card_idx').on(t.cardId),
+  ],
+);
+
+// Written in the same transaction as the admin change. Delivery uses id as the audit row id.
+export const pendingAdminAudits = pgTable('pending_admin_audits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  event: text('event').$type<'api_key_revoked' | 'tenant_status_changed'>().notNull(),
+  reason: text('reason').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+});
+
+// Audit trail (PCI-DSS Req 10). Rows are only ever inserted, and removed by the retention
+// purge once they are older than the audit retention period. Never carries PAN/CVV/token.
+// The table keeps its first name; it holds every audit event, not only reveals.
+export const revealEvents = pgTable(
+  'reveal_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Null when the request could not be tied to a tenant (an unknown token or credential). */
+    tenantId: uuid('tenant_id'),
+    /** The user the credential or token is bound to; null when that is not known. */
+    userId: text('user_id'),
     mandateId: uuid('mandate_id'),
     cardId: uuid('card_id'),
     event: text('event').notNull(),
@@ -116,6 +152,14 @@ export const revealEvents = pgTable(
     requesterIp: text('requester_ip'),
     requestId: text('request_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** The user id the caller presented. */
+    presentedUserId: text('presented_user_id'),
+    /** Who acted: 'key:<api key id>', 'session:<session id>', 'admin-cli' or 'system'. */
+    actor: text('actor'),
   },
-  (t) => [index('reveal_events_tenant_created_idx').on(t.tenantId, t.createdAt)],
+  (t) => [
+    index('reveal_events_tenant_created_idx').on(t.tenantId, t.createdAt),
+    // The retention purge takes audit rows by age, whatever their tenant.
+    index('reveal_events_created_idx').on(t.createdAt),
+  ],
 );

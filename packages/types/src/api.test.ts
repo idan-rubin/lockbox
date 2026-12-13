@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   apiError,
+  createMandateRequestSchema,
   createMandateResponseSchema,
   isLockboxMessage,
   LockboxErrorCode,
@@ -50,6 +51,37 @@ describe('vault api contract', () => {
     });
     expect(t.paymentMethod.id).toBe('pm_1');
   });
+});
+
+describe('mandate request text fields', () => {
+  const VALID = {
+    product: 'Example product',
+    price: 12.5,
+    currency: 'USD',
+    merchant: 'Example Shop',
+    merchant_link: 'https://shop.example.com/item',
+    product_description: 'An example product – größe M',
+  };
+
+  it('accepts printable text, also outside ASCII', () => {
+    expect(createMandateRequestSchema.safeParse(VALID).success).toBe(true);
+  });
+
+  it.each(['product', 'currency', 'merchant', 'merchant_link', 'product_description'] as const)(
+    'rejects a control character in %s',
+    (field) => {
+      // Category Cc: newline, tab and NUL among the C0 controls, DEL and the C1 controls.
+      for (const character of ['\n', '\r', '\t', '\u0000', '\u001b', '\u007f', '\u0085']) {
+        const text = VALID[field].slice(0, -2) + character + VALID[field].slice(-2);
+        const result = createMandateRequestSchema.safeParse({ ...VALID, [field]: text });
+        expect(result.success).toBe(false);
+        expect(result.error?.issues.map((issue) => [issue.path, issue.message])).toContainEqual([
+          [field],
+          'must not contain control characters',
+        ]);
+      }
+    },
+  );
 });
 
 describe('error envelope', () => {

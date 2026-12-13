@@ -39,8 +39,12 @@ export class LocalKms implements Kms {
   unwrap(wrapped: Buffer): Promise<Buffer> {
     const iv = wrapped.subarray(0, IV_LEN);
     const tag = wrapped.subarray(IV_LEN, IV_LEN + TAG_LEN);
+    // Too short to hold both: GCM would otherwise accept the shorter tag that is left.
+    if (iv.length !== IV_LEN || tag.length !== TAG_LEN) {
+      throw new Error('Wrapped key has an unexpected nonce or tag length');
+    }
     const ciphertext = wrapped.subarray(IV_LEN + TAG_LEN);
-    const decipher = createDecipheriv('aes-256-gcm', this.kek, iv);
+    const decipher = createDecipheriv('aes-256-gcm', this.kek, iv, { authTagLength: TAG_LEN });
     decipher.setAuthTag(tag);
     return Promise.resolve(Buffer.concat([decipher.update(ciphertext), decipher.final()]));
   }

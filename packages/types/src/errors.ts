@@ -18,6 +18,7 @@ export const LockboxErrorCode = {
   Forbidden: 'forbidden',
   ValidationError: 'validation_error',
   RateLimited: 'rate_limited',
+  ServiceUnavailable: 'service_unavailable',
   Internal: 'internal_error',
 } as const;
 

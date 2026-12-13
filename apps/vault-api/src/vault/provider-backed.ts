@@ -40,6 +40,7 @@ export class ProviderBackedVault implements VaultProvider {
         aad: input.aad,
         ttl_seconds: input.ttlSeconds,
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`Vault store failed (${res.status})`);
@@ -54,6 +55,7 @@ export class ProviderBackedVault implements VaultProvider {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify({ tenant_id: input.tenantId, aad: input.aad }),
+        redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       },
     );
@@ -64,7 +66,12 @@ export class ProviderBackedVault implements VaultProvider {
   async delete(input: DeleteInput): Promise<void> {
     const res = await fetch(
       `${this.options.baseUrl}/v1/secrets/${encodeURIComponent(input.vaultRef)}`,
-      { method: 'DELETE', headers: this.headers(), signal: AbortSignal.timeout(TIMEOUT_MS) },
+      {
+        method: 'DELETE',
+        headers: this.headers(),
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      },
     );
     if (!res.ok && res.status !== 404) throw new Error(`Vault delete failed (${res.status})`);
   }
@@ -73,6 +80,7 @@ export class ProviderBackedVault implements VaultProvider {
     try {
       const res = await fetch(`${this.options.baseUrl}/health`, {
         headers: this.headers(),
+        redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       return { ok: res.ok };

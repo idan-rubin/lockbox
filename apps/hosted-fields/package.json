@@ -1,6 +1,6 @@
 {
   "name": "@lockbox/hosted-fields",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "license": "MIT",
   "description": "Lockbox hosted fields — isolated-origin card/CVV entry that posts directly to the vault API.",

@@ -1,0 +1,12 @@
+# scripts/deploy.sh writes a hash of lockbox-secrets here while it deploys, so that a changed
+# setting restarts the vault. The committed value is a placeholder.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-api
+  namespace: lockbox
+spec:
+  template:
+    metadata:
+      annotations:
+        lockbox/config-hash: unset

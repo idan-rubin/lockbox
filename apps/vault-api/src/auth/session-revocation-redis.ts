@@ -2,7 +2,7 @@ import type { Redis } from 'ioredis';
 import type { SessionRevocationStore } from './session-revocation.js';
 
 // Redis-backed revocation denylist; native EX expiry bounds each jti to the token's lifetime.
-// Read errors propagate to authenticateBrowser, which logs and fails open.
+// Read errors propagate to authenticateBrowser, which logs and refuses the session.
 export class RedisSessionRevocationStore implements SessionRevocationStore {
   constructor(private readonly redis: Redis) {}
 

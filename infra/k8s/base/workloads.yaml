@@ -3,6 +3,12 @@ kind: Namespace
 metadata:
   name: lockbox
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-api
+  namespace: lockbox
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,9 +26,10 @@ spec:
       labels:
         app: vault-api
     spec:
+      serviceAccountName: vault-api
       securityContext:
         runAsNonRoot: true
-        # The node:24-slim "node" user is uid/gid 1000; pin it numerically so the kubelet
+        # The node:26-slim "node" user is uid/gid 1000; pin it numerically so the kubelet
         # can verify non-root (it cannot verify the image's non-numeric USER otherwise).
         runAsUser: 1000
         runAsGroup: 1000
@@ -30,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: vault-api
-          # CI sets the SHA-pinned tag via a kustomize overlay (never :latest).
+          # scripts/deploy.sh pins the image by registry digest via the overlay (never :latest).
           image: lockbox/vault-api:0.0.0
           imagePullPolicy: IfNotPresent
           ports:
@@ -50,6 +57,14 @@ spec:
               memory: 128Mi
             limits:
               memory: 256Mi
+          # The vault reads the key id of every stored card before it listens. Until that is
+          # done, the liveness probe would restart it.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
           readinessProbe:
             httpGet:
               path: /readyz
@@ -99,6 +114,7 @@ spec:
       labels:
         app: hosted-fields
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:

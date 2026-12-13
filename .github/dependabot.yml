@@ -28,3 +28,14 @@ updates:
     directory: /apps/hosted-fields
     schedule:
       interval: weekly
+  # The datastore images of the local compose stack (docker-compose.yml).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+  # The datastore images of the local Kubernetes overlay. Dependabot reads the images named in
+  # Kubernetes manifests with its docker ecosystem, one entry per directory of manifests.
+  - package-ecosystem: docker
+    directory: /infra/k8s/overlays/local
+    schedule:
+      interval: weekly

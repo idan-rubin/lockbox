@@ -1,21 +1,23 @@
 import { z } from 'zod';
+import { freeText } from './api.js';
 
 /**
  * Hosted-fields (iframe) contract.
  *
- * These endpoints are called ONLY by the lockbox hosted-fields app from the isolated
- * origin, authenticated with the browser-exposable public key. They can tokenize and
- * manage a user's cards but can NEVER reveal a PAN/CVV. This protocol is lockbox's own
+ * These endpoints are called by the lockbox hosted-fields app from the isolated origin,
+ * authenticated with a server-minted, user-bound session token. The tokenize and card
+ * routes also accept the secret key; a public key is accepted nowhere. They can tokenize
+ * and manage a user's cards but can NEVER reveal a PAN/CVV. This protocol is lockbox's own
  * (the legacy vault's internal protocol is private; only the public component API matches).
  */
 
 // --- REST: POST /api/iframe/tokenize ---
 export const billingSchema = z.object({
-  line1: z.string().max(256).optional(),
-  city: z.string().max(128).optional(),
-  state: z.string().max(128).optional(),
-  zip_code: z.string().max(32).optional(),
-  country: z.string().max(64).optional(),
+  line1: freeText(256).optional(),
+  city: freeText(128).optional(),
+  state: freeText(128).optional(),
+  zip_code: freeText(32).optional(),
+  country: freeText(64).optional(),
 });
 export type Billing = z.infer<typeof billingSchema>;
 
@@ -29,8 +31,8 @@ export const tokenizeRequestSchema = z.object({
     .string()
     .regex(/^\d{3,4}$/)
     .optional(),
-  card_holder: z.string().max(256),
-  email: z.string().max(320).optional(),
+  card_holder: freeText(256),
+  email: freeText(320).optional(),
   billing: billingSchema.optional(),
 });
 export type TokenizeRequest = z.infer<typeof tokenizeRequestSchema>;

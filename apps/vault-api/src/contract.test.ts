@@ -7,82 +7,26 @@ import type {
   RevealCardDetailsResponse,
   TokenizeResponse,
 } from '@lockbox/types';
-import { describe, expect, it } from 'vitest';
+import type { Redis } from 'ioredis';
+import RedisMock from 'ioredis-mock';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryAuditStore } from './audit/store.js';
+import type { SessionRevocationStore } from './auth/session-revocation.js';
 import {
   buildTestApp,
+  createMandate,
+  FailingAuditStore,
   makeClock,
   PUBLIC_KEY,
+  requestRevealToken,
+  reveal,
   SECRET_KEY,
-  type TestClock,
+  SECRET_KEY_ID,
+  setupRevealableCard,
+  skHeaders,
+  tokenize,
   USER_ID,
 } from './test-helpers.js';
-
-type TestApp = Awaited<ReturnType<typeof buildTestApp>>['app'];
-
-const skHeaders = { 'x-api-key': SECRET_KEY, 'x-user-id': USER_ID };
-
-function tokenize(
-  app: TestApp,
-  overrides: Record<string, unknown> = {},
-  headers: Record<string, string> = skHeaders,
-) {
-  return app.inject({
-    method: 'POST',
-    url: '/api/iframe/tokenize',
-    headers,
-    payload: {
-      card_number: '4242424242424242',
-      card_exp: '12/30',
-      cvv: '123',
-      card_holder: 'Jane Doe',
-      email: 'jane@example.com',
-      billing: { zip_code: '94105' },
-      ...overrides,
-    },
-  });
-}
-
-function createMandate(app: TestApp) {
-  return app.inject({
-    method: 'POST',
-    url: '/api/v2/mandate/create',
-    headers: skHeaders,
-    payload: {
-      product: 'Donation',
-      price: 50,
-      currency: 'USD',
-      merchant: 'example.org',
-      merchant_link: 'https://example.org',
-      product_description: 'Monthly donation',
-      mode: 'test',
-    },
-  });
-}
-
-function requestRevealToken(app: TestApp, mandateId: string) {
-  return app.inject({
-    method: 'POST',
-    url: '/api/v2/wallet/request_card_reveal_token',
-    headers: skHeaders,
-    payload: { mandate_id: mandateId },
-  });
-}
-
-function reveal(app: TestApp, token: string) {
-  return app.inject({
-    method: 'GET',
-    url: '/api/v2/wallet/reveal_card_details',
-    headers: { authorization: `Bearer ${token}`, 'x-user-id': USER_ID },
-  });
-}
-
-async function setupRevealableCard(clock?: TestClock) {
-  const built = await buildTestApp(clock ?? makeClock());
-  const tok = (await tokenize(built.app)).json<TokenizeResponse>();
-  const mandate = (await createMandate(built.app)).json<CreateMandateResponse>();
-  return { ...built, cardId: tok.paymentMethod.id, mandateId: mandate.mandate_id };
-}
 
 describe('vault-api contract', () => {
   it('runs the full tokenize -> reveal round trip in the legacy wire shape', async () => {
@@ -141,6 +85,23 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
+  it('returns mandate_not_found if retention wins the race to save a reveal token', async () => {
+    const audit = new InMemoryAuditStore();
+    const { app, store, clock, mandateId } = await setupRevealableCard(makeClock(), audit);
+    const save = store.insertRevealToken.bind(store);
+    const insert = vi.spyOn(store, 'insertRevealToken').mockImplementationOnce(async (token) => {
+      await store.purgeMandates(new Date(clock.now().getTime() + 1), 1);
+      return save(token);
+    });
+
+    const response = await requestRevealToken(app, mandateId);
+    expect(response.statusCode).toBe(404);
+    expect(response.json<ApiError>().error.code).toBe('mandate_not_found');
+    expect(insert).toHaveBeenCalledOnce();
+    expect(audit.events.some((row) => row.event === 'reveal_token_minted')).toBe(false);
+    await app.close();
+  });
+
   it('rejects reusing a reveal token (single-use)', async () => {
     const { app, mandateId } = await setupRevealableCard();
     const { reveal_token } = (
@@ -166,7 +127,7 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
-  it('crypto-shreds the card on delete', async () => {
+  it('clears the stored record of a card on delete', async () => {
     const { app, cardId, mandateId } = await setupRevealableCard();
     const del = await app.inject({
       method: 'DELETE',
@@ -259,23 +220,20 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
-  it('still returns the card when the success-audit write fails (best-effort audit)', async () => {
-    const failing = {
-      recordReveal: (r: { event: string }) =>
-        r.event === 'reveal_succeeded'
-          ? Promise.reject(new Error('audit down'))
-          : Promise.resolve(),
-    };
-    const built = await buildTestApp(makeClock(), failing);
-    (await tokenize(built.app)).json<TokenizeResponse>();
-    const mandate = (await createMandate(built.app)).json<CreateMandateResponse>();
+  it('returns 503 and no card data when the audit row of a successful reveal cannot be written', async () => {
+    const failing = new FailingAuditStore((event) => event === 'reveal_succeeded');
+    const { app, mandateId } = await setupRevealableCard(makeClock(), failing);
     const { reveal_token } = (
-      await requestRevealToken(built.app, mandate.mandate_id)
+      await requestRevealToken(app, mandateId)
     ).json<RequestRevealTokenResponse>();
-    const res = await reveal(built.app, reveal_token);
-    expect(res.statusCode).toBe(200);
-    expect(res.json<RevealCardDetailsResponse>().card_number).toBe('4242424242424242');
-    await built.app.close();
+    const res = await reveal(app, reveal_token);
+    expect(res.statusCode).toBe(503);
+    expect(res.json<ApiError>()).toEqual({
+      error: { code: 'service_unavailable', message: 'Service temporarily unavailable.' },
+    });
+    expect(res.body).not.toContain('4242424242424242');
+    expect(failing.events.map((e) => e.event)).not.toContain('reveal_succeeded');
+    await app.close();
   });
 
   it('binds a mandate to a specific card and rejects an unknown card_id', async () => {
@@ -393,6 +351,90 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
+  it('does not let failed reveal attempts block a different reveal token', async () => {
+    const { app, mandateId } = await setupRevealableCard();
+    const { reveal_token } = (
+      await requestRevealToken(app, mandateId)
+    ).json<RequestRevealTokenResponse>();
+    for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token');
+    expect((await reveal(app, 'not-a-real-token')).statusCode).toBe(429);
+    expect((await reveal(app, reveal_token)).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('counts one reveal token against one limit however its header is written', async () => {
+    const { app } = await buildTestApp();
+    for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token');
+    const reformatted = await app.inject({
+      method: 'GET',
+      url: '/api/v2/wallet/reveal_card_details',
+      headers: { authorization: 'bearer   not-a-real-token', 'x-user-id': USER_ID },
+    });
+    expect(reformatted.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('counts one reveal token separately for each client address', async () => {
+    const { app } = await buildTestApp();
+    for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token', '203.0.113.7');
+    expect((await reveal(app, 'not-a-real-token', '203.0.113.7')).statusCode).toBe(429);
+    const elsewhere = await reveal(app, 'not-a-real-token', '203.0.113.8');
+    expect(elsewhere.statusCode).toBe(401);
+    expect(elsewhere.headers['x-ratelimit-remaining']).toBe('9');
+    await app.close();
+  });
+
+  it('shares rate-limit counters across instances through Redis', async () => {
+    const redis = new RedisMock();
+    const overrides = { options: { rateLimitRedis: redis } };
+    const first = await buildTestApp(makeClock(), new InMemoryAuditStore(), overrides);
+    const second = await buildTestApp(makeClock(), new InMemoryAuditStore(), overrides);
+    for (let i = 0; i < 10; i++) await reveal(first.app, 'not-a-real-token');
+    const limited = await reveal(second.app, 'not-a-real-token');
+    expect(limited.statusCode).toBe(429);
+    await first.app.close();
+    await second.app.close();
+    await redis.flushall();
+  });
+
+  // With Redis the two early limiters share one store, so only their key prefixes keep the
+  // 6000 credentialed requests a minute of an address out of its 100 public ones.
+  it('does not charge credentialed requests to the public budget of the same address', async () => {
+    const redis = new RedisMock();
+    const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
+      options: { rateLimitRedis: redis },
+    });
+    const remoteAddress = '203.0.113.9';
+    const mintSession = () =>
+      app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders, remoteAddress });
+    for (let i = 0; i < 99; i++) await mintSession();
+    expect((await mintSession()).statusCode).toBe(200);
+    const unauthenticated = await app.inject({
+      method: 'POST',
+      url: '/api/v2/session/revoke',
+      remoteAddress,
+    });
+    expect(unauthenticated.statusCode).toBe(200);
+    await app.close();
+    await redis.flushall();
+  });
+
+  it('refuses requests when the rate-limit store is down but keeps the liveness probe up', async () => {
+    const unavailable = {
+      defineCommand: () => undefined,
+      rateLimit: (...args: unknown[]) => {
+        const callback = args[args.length - 1] as (err: Error) => void;
+        callback(new Error('rate-limit store unavailable'));
+      },
+    } as unknown as Redis;
+    const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
+      options: { rateLimitRedis: unavailable },
+    });
+    expect((await reveal(app, 'not-a-real-token')).statusCode).toBe(500);
+    expect((await app.inject({ method: 'GET', url: '/healthz' })).statusCode).toBe(200);
+    await app.close();
+  });
+
   it('keeps separate browser-user limits and carries the budget across session renewal', async () => {
     const { app } = await buildTestApp();
     for (const [userId, remaining] of [
@@ -422,10 +464,12 @@ describe('vault-api contract', () => {
     const { app, sessions, clock } = await buildTestApp();
     const url = '/api/v2/wallet/payment-methods';
     const previous = {
-      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, SECRET_KEY_ID, 900, clock.now())
+        .token,
     };
     const renewed = {
-      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, SECRET_KEY_ID, 900, clock.now())
+        .token,
     };
     const first = await app.inject({ method: 'GET', url, headers: renewed });
     expect(first.headers['x-ratelimit-remaining']).toBe('99');
@@ -451,6 +495,24 @@ describe('vault-api contract', () => {
     });
     expect(revoked.statusCode).toBe(200);
     expect((await tokenize(app, {}, sessionHeaders)).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('refuses a session when its revocation status cannot be read', async () => {
+    const revocations: SessionRevocationStore = {
+      revoke: () => Promise.resolve(),
+      isRevoked: () => Promise.reject(new Error('revocation store unavailable')),
+    };
+    const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
+      options: { revocations },
+    });
+    const session = (
+      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+    ).json<CreateSessionResponse>();
+    const refused = await tokenize(app, {}, { 'x-lockbox-session': session.client_token });
+    expect(refused.statusCode).toBe(503);
+    expect(refused.json<ApiError>().error.code).toBe('service_unavailable');
+    expect((await tokenize(app)).statusCode).toBe(200);
     await app.close();
   });
 

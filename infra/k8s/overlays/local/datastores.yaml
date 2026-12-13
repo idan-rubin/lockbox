@@ -1,6 +1,12 @@
 # Vault-owned Postgres + Redis for LOCAL only (ephemeral). Keeps the platform self-contained
 # and agnostic — it does not borrow a consumer's datastores. Prod points DATABASE_URL/REDIS_URL
 # at managed/segmented datastores via scripts/values.prod.env.
+#
+# Both images are pinned by digest (`docker pull <tag>`, then
+# `docker inspect --format '{{index .RepoDigests 0}}' <tag>`); Dependabot's docker ecosystem
+# watches this directory. Both pods run under the restrictions of the vault pods
+# (../../base/workloads.yaml): as the unprivileged user of their image, with no capabilities
+# and a read-only root filesystem, so each path the server writes to is an emptyDir.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,9 +21,16 @@ spec:
     metadata:
       labels: { app: vault-postgres }
     spec:
+      securityContext:
+        runAsNonRoot: true
+        # The "postgres" user and group of the image, as numbers so the kubelet can check them.
+        runAsUser: 70
+        runAsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
           env:
             - { name: POSTGRES_USER, value: lockbox }
             - { name: POSTGRES_PASSWORD, value: lockbox }
@@ -25,13 +38,23 @@ spec:
             - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
           ports:
             - containerPort: 5432
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # The database files, and the socket and lock file of the server.
           volumeMounts:
             - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: run, mountPath: /var/run/postgresql }
           resources:
             requests: { cpu: 25m, memory: 64Mi }
             limits: { memory: 256Mi }
       volumes:
         - { name: data, emptyDir: {} }
+        - { name: run, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service
@@ -57,14 +80,33 @@ spec:
     metadata:
       labels: { app: vault-redis }
     spec:
+      securityContext:
+        runAsNonRoot: true
+        # The "redis" user and group of the image, as numbers so the kubelet can check them.
+        runAsUser: 999
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
-          image: redis:7-alpine
+          image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
           ports:
             - containerPort: 6379
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          # Redis saves its snapshots here, and stops taking writes when a save fails.
+          volumeMounts:
+            - { name: data, mountPath: /data }
           resources:
             requests: { cpu: 25m, memory: 32Mi }
             limits: { memory: 128Mi }
+      volumes:
+        - { name: data, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service
