@@ -125,6 +125,35 @@ describe('POST /api/iframe/cvv', () => {
 });
 
 describe('the other card form endpoints', () => {
+  it('allows card deletion preflights only from configured checkout origins', async () => {
+    const checkout = 'https://checkout.example.com';
+    const { app } = await buildTestApp(undefined, undefined, {
+      env: { LOCKBOX_FRAME_ANCESTORS: checkout },
+    });
+    const preflight = (origin: string) =>
+      app.inject({
+        method: 'OPTIONS',
+        url: '/api/iframe/cards/00000000-0000-4000-8000-000000000001',
+        headers: {
+          origin,
+          'access-control-request-method': 'DELETE',
+          'access-control-request-headers': 'x-lockbox-session',
+        },
+      });
+    try {
+      const allowed = await preflight(checkout);
+      expect(allowed.statusCode).toBe(204);
+      expect(allowed.headers['access-control-allow-origin']).toBe(checkout);
+      expect(allowed.headers['access-control-allow-methods']).toMatch(/\bDELETE\b/);
+      expect(allowed.headers['access-control-allow-headers']).toContain('x-lockbox-session');
+
+      const blocked = await preflight('https://unlisted.example.com');
+      expect(blocked.headers['access-control-allow-origin']).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
   it('still take the secret key', async () => {
     const { app, cardId } = await appWithCard();
     const responses = [

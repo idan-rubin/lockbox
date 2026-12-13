@@ -183,7 +183,7 @@ export async function buildApp(options: BuildAppOptions) {
       ];
 
   await app.register(helmet);
-  await app.register(cors, { origin: corsOrigins });
+  await app.register(cors, { origin: corsOrigins, methods: ['GET', 'HEAD', 'POST', 'DELETE'] });
   await app.register(rateLimit, {
     max: 100,
     timeWindow: '1 minute',
