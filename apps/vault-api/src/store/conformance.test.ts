@@ -71,6 +71,7 @@ function mandate(tenantId: string, userId: string): MandateRecord {
 function revealToken(tenantId: string, userId: string, cardId: string): RevealTokenRecord {
   return {
     tokenHash: randomUUID(),
+    keyId: randomUUID(),
     tenantId,
     userId,
     mandateId: randomUUID(),
@@ -121,8 +122,52 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     await store.insertCard(c);
     const tok = revealToken(TENANT_A, 'owner', c.id);
     await insertTestRevealToken(store, tok);
-    expect(await store.consumeRevealToken(tok.tokenHash, 'attacker', new Date())).toBeNull();
-    expect(await store.consumeRevealToken(tok.tokenHash, 'owner', new Date())).not.toBeNull();
+    expect(await store.consumeRevealToken(tok, 'attacker', () => new Date())).toBeNull();
+    expect(await store.consumeRevealToken(tok, 'owner', () => new Date())).not.toBeNull();
+  });
+
+  it('serializes mint and redemption with revocation of the issuing key', async () => {
+    const token = revealToken(randomUUID(), 'owner', randomUUID());
+    await insertTestRevealToken(store, token);
+    const now = () => token.createdAt;
+    const revoke = { event: 'api_key_revoked', keyId: token.keyId, expireTokens: true } as const;
+    expect(await store.applyAdminChange(revoke, now())).toMatchObject({ revealTokensEnded: 1 });
+    expect((await store.getRevealToken(token.tokenHash))?.expiresAt).toEqual(now());
+    const late = { ...token, tokenHash: randomUUID() };
+    expect(await store.insertRevealToken(late, now)).toBe('revoked_api_key');
+    expect(await store.getRevealToken(late.tokenHash)).toBeNull();
+
+    const other = apiKey(token.tenantId);
+    await store.insertApiKey(other);
+    const active = { ...late, keyId: other.id };
+    expect(await store.insertRevealToken(active, now)).toBe('inserted');
+    // Even a revocation without a sweep invalidates an otherwise unexpired token.
+    await store.revokeApiKey(other.id, now());
+    expect(await store.consumeRevealToken(active, active.userId, now)).toBeNull();
+    expect((await store.getRevealToken(active.tokenHash))?.consumedAt).toBeNull();
+  });
+
+  it('checks secret key ownership and expiry at the token write', async () => {
+    const token = revealToken(randomUUID(), 'owner', randomUUID());
+    await insertTestRevealToken(store, token);
+    const late = { ...token, tokenHash: randomUUID() };
+    const now = () => token.createdAt;
+    for (const key of [apiKey(randomUUID()), apiKey(token.tenantId, { kind: 'public' })]) {
+      await store.insertApiKey(key);
+      expect(await store.insertRevealToken({ ...late, keyId: key.id }, now)).toBe(
+        'invalid_api_key',
+      );
+    }
+    const replacement = apiKey(token.tenantId);
+    await store.insertApiKey(replacement);
+    const changed = { ...token, keyId: replacement.id };
+    expect(await store.consumeRevealToken(changed, token.userId, now)).toBeNull();
+
+    const expiry = new Date(token.createdAt.getTime() + 1000);
+    await store.setApiKeyExpiry(token.keyId, expiry);
+    expect(await store.insertRevealToken(late, () => expiry)).toBe('expired_api_key');
+    expect(await store.consumeRevealToken(token, token.userId, () => expiry)).toBeNull();
+    expect((await store.getRevealToken(token.tokenHash))?.consumedAt).toBeNull();
   });
 
   it('makes a mandate single-use and tenant-scoped via consumeMandate', async () => {
@@ -140,8 +185,8 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     await insertTestRevealToken(store, tok);
     const now = new Date();
     const [a, b] = await Promise.all([
-      store.consumeRevealToken(tok.tokenHash, 'racer', now),
-      store.consumeRevealToken(tok.tokenHash, 'racer', now),
+      store.consumeRevealToken(tok, 'racer', () => now),
+      store.consumeRevealToken(tok, 'racer', () => now),
     ]);
     expect([a, b].filter((r) => r !== null)).toHaveLength(1);
   });
@@ -168,9 +213,7 @@ describe.each(impls)('Store reveal tokens of one tenant: %s', (_name, make) => {
         ...token,
         expiresAt: secondsAfter(60),
       });
-      expect(
-        await store.consumeRevealToken(token.tokenHash, 'user-1', secondsAfter(60)),
-      ).toBeNull();
+      expect(await store.consumeRevealToken(token, 'user-1', () => secondsAfter(60))).toBeNull();
     }
     expect(await store.expireRevealTokens(tenantId, secondsAfter(60))).toBe(0);
   });
@@ -187,7 +230,7 @@ describe.each(impls)('Store reveal tokens of one tenant: %s', (_name, make) => {
       await insertTestRevealToken(store, token);
     }
     expect(
-      await store.consumeRevealToken(consumed.tokenHash, 'user-1', secondsAfter(10)),
+      await store.consumeRevealToken(consumed, 'user-1', () => secondsAfter(10)),
     ).not.toBeNull();
 
     expect(await store.expireRevealTokens(tenantId, secondsAfter(60))).toBe(1);
@@ -201,7 +244,7 @@ describe.each(impls)('Store reveal tokens of one tenant: %s', (_name, make) => {
     expect(await store.getRevealToken(endingNow.tokenHash)).toEqual(endingNow);
     expect(await store.getRevealToken(elsewhere.tokenHash)).toEqual(elsewhere);
     expect(
-      await store.consumeRevealToken(elsewhere.tokenHash, 'user-1', secondsAfter(60)),
+      await store.consumeRevealToken(elsewhere, 'user-1', () => secondsAfter(60)),
     ).not.toBeNull();
   });
 });

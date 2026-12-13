@@ -19,6 +19,10 @@
     "test": {
       "dependsOn": ["^build"]
     },
+    "@idan-rubin/lockbox-wallet#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.github/workflows/release.yml"]
+    },
     "@lockbox/vault-api#test": {
       "dependsOn": ["^build"],
       "inputs": [

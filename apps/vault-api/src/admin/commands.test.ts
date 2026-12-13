@@ -534,6 +534,7 @@ describe('admin purge', () => {
     const expiresAt = new Date(NOW.getTime() - daysAgo * DAY_MS);
     return {
       tokenHash: randomUUID(),
+      keyId: randomUUID(),
       tenantId: TENANT,
       userId: 'user-1',
       mandateId: randomUUID(),

@@ -8,20 +8,37 @@ on:
 
 permissions:
   contents: read
-  packages: write
+  actions: read
 
 jobs:
-  publish:
+  build:
+    if: github.ref_type == 'tag' && github.event.created
     runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
-      # Action SHAs match ci.yml (same majors): checkout v7, setup-node v6, pnpm v6.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a matching wallet tag and successful main CI for this commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(jq -er .version packages/wallet/package.json)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ &&
+             "$GITHUB_REF_NAME" == "wallet-v$version" ]] ||
+            { echo 'Expected wallet-vX.Y.Z matching the wallet package version.'; exit 1; }
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          result=$(gh api "$runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+          [[ "$result" == success ]] || { echo "Wait for main CI to pass before releasing."; exit 1; }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          registry-url: https://npm.pkg.github.com
-          scope: '@idan-rubin'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Audit production deps of the package before publishing a release.
@@ -52,6 +69,60 @@ jobs:
           name: sbom-wallet
           path: sbom-wallet.cyclonedx.json
           if-no-files-found: error
-      - run: pnpm --filter @idan-rubin/lockbox-wallet publish --no-git-checks
+      - name: Pack the wallet
+        id: pack
+        shell: bash
+        run: |
+          pnpm --filter @idan-rubin/lockbox-wallet pack --out "$GITHUB_WORKSPACE/wallet.tgz"
+          digest=$(sha256sum wallet.tgz)
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: wallet-${{ github.run_attempt }}
+          path: wallet.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    environment: wallet-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      # Merely referencing a missing environment creates it without protection rules.
+      - name: Require approval for this wallet release
+        id: approval
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and any(.environments[]; .name == "wallet-release"))' ||
+            { echo "Configure required reviewers for wallet-release and approve this run."; exit 1; }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://npm.pkg.github.com
+          scope: '@idan-rubin'
+      - name: Verify the packed artifact and the approved tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > wallet.zip
+          unzip -p wallet.zip wallet.tgz > wallet.tgz
+          echo "$SHA256  wallet.tgz" | sha256sum -c -
+          tar -xOf wallet.tgz package/package.json | jq -e --arg tag "$GITHUB_REF_NAME" '
+            .name == "@idan-rubin/lockbox-wallet" and ("wallet-v" + .version) == $tag and
+            .publishConfig.registry == "https://npm.pkg.github.com" and .publishConfig.access == "restricted"'
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$GITHUB_SHA" ]] ||
+            { echo "The wallet tag no longer points to the approved commit."; exit 1; }
+      - run: npm publish ./wallet.tgz --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}

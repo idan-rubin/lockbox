@@ -56,8 +56,8 @@ describe.each(impls)('AuditStore conformance: %s', (_name, make) => {
         auditRecord({
           tenantId: null,
           userId: null,
-          presentedUserId: 'presented-user',
-          actor: 'api-key',
+          presentedUserId: null,
+          actor: null,
           event: 'auth_failed',
           outcome: 'failure',
           reason: 'invalid_api_key',
@@ -109,14 +109,14 @@ describe.each(impls)('AuditStore conformance: %s', (_name, make) => {
 });
 
 describe('PostgresAuditStore columns', () => {
-  it('stores who presented the request and who acted beside the bound user', async () => {
+  it('stores the bound user, actor and reason without an unverified user ID', async () => {
     const db = drizzle(new PGlite(), { schema });
     await migrate(db, { migrationsFolder: 'drizzle' });
     const store = new PostgresAuditStore(db as unknown as Database);
     await store.record(
       auditRecord({
         userId: 'bound-user',
-        presentedUserId: 'presented-user',
+        presentedUserId: null,
         actor: 'session',
         event: 'reveal_failed',
         outcome: 'failure',
@@ -128,7 +128,7 @@ describe('PostgresAuditStore columns', () => {
     expect(rows[0]).toMatchObject({
       tenantId: TENANT_A,
       userId: 'bound-user',
-      presentedUserId: 'presented-user',
+      presentedUserId: null,
       actor: 'session',
       reason: 'reveal_token_invalid',
       createdAt: NOON,
@@ -181,7 +181,7 @@ class FailingAuditStore extends InMemoryAuditStore {
 }
 
 describe('LoggingAuditStore', () => {
-  it('logs one line for each record, with who presented the request and who acted', async () => {
+  it('keeps verified user IDs in the audit store and omits them from the log', async () => {
     const { logger, lines } = captureLogger();
     const inner = new InMemoryAuditStore();
     const store = new LoggingAuditStore(inner, logger);
@@ -189,13 +189,16 @@ describe('LoggingAuditStore', () => {
       auditRecord({
         event: 'card_saved',
         cardId: 'card-1',
-        presentedUserId: 'presented-user',
+        presentedUserId: 'user-1',
         actor: 'session',
       }),
     );
 
     expect(inner.events).toHaveLength(1);
+    expect(inner.events[0]).toMatchObject({ userId: 'user-1', presentedUserId: 'user-1' });
     expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toHaveProperty('userId');
+    expect(lines[0]).not.toHaveProperty('presentedUserId');
     expect(lines[0]).toMatchObject({
       level: 30,
       msg: 'audit_event',
@@ -203,8 +206,6 @@ describe('LoggingAuditStore', () => {
       event: 'card_saved',
       outcome: 'success',
       tenantId: TENANT_A,
-      userId: 'user-1',
-      presentedUserId: 'presented-user',
       actor: 'session',
       cardId: 'card-1',
     });

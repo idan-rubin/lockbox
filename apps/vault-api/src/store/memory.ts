@@ -1,5 +1,6 @@
+import type { Clock } from '../clock.js';
 import { randomUUID } from 'node:crypto';
-import { adminAudit, type AdminChange, type PendingAdminAudit } from './types.js';
+import { adminAudit, type AdminChange, type PendingAdminAudit, revealKeyRefusal } from './types.js';
 import type {
   AdminChangeResult,
   ApiKeyRecord,
@@ -7,6 +8,7 @@ import type {
   CardVaultRef,
   MandateRecord,
   NewApiKey,
+  RevealTokenInsertResult,
   RevealTokenRecord,
   Store,
   TenantStatus,
@@ -260,10 +262,17 @@ export class InMemoryStore implements Store {
     return Promise.resolve({ ...mandate });
   }
 
-  insertRevealToken(token: RevealTokenRecord): Promise<boolean> {
-    if (!this.mandates.has(token.mandateId)) return Promise.resolve(false);
+  private checkRevealKey(token: RevealTokenRecord, now: Date) {
+    const key = this.storedApiKey(token.keyId);
+    return revealKeyRefusal(key && this.withTenantStatus(key), token.tenantId, now);
+  }
+
+  insertRevealToken(token: RevealTokenRecord, clock: Clock): Promise<RevealTokenInsertResult> {
+    const refusal = this.checkRevealKey(token, clock());
+    if (refusal) return Promise.resolve(refusal);
+    if (!this.mandates.has(token.mandateId)) return Promise.resolve('mandate_not_found');
     this.revealTokens.set(token.tokenHash, { ...token });
-    return Promise.resolve(true);
+    return Promise.resolve('inserted');
   }
 
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null> {
@@ -272,13 +281,17 @@ export class InMemoryStore implements Store {
   }
 
   consumeRevealToken(
-    tokenHash: string,
+    presented: RevealTokenRecord,
     userId: string,
-    now: Date,
+    clock: Clock,
   ): Promise<RevealTokenRecord | null> {
-    const token = this.revealTokens.get(tokenHash);
+    const token = this.revealTokens.get(presented.tokenHash);
+    const now = clock();
     if (
       !token ||
+      token.keyId !== presented.keyId ||
+      token.tenantId !== presented.tenantId ||
+      this.checkRevealKey(token, now) ||
       token.userId !== userId ||
       token.consumedAt ||
       token.expiresAt.getTime() <= now.getTime()

@@ -1,3 +1,4 @@
+import type { RequestRevealTokenResponse } from '@lockbox/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AuditRecord, InMemoryAuditStore } from './audit/store.js';
 import {
@@ -7,21 +8,23 @@ import {
   reveal,
   setupRevealableCard,
   TENANT_ID,
+  USER_ID,
 } from './test-helpers.js';
 
 const logged = vi.hoisted(() => ({ lines: [] as string[] }));
 
-// The test configuration switches logging off. This keeps what the app writes to its log.
-vi.mock('./logging.js', () => ({
-  buildLoggerOptions: () => ({
-    level: 'info',
-    stream: {
-      write: (line: string) => {
-        logged.lines.push(line);
-      },
+// Capture real JSON lines, including the serializers and redaction used by the server.
+vi.mock(import('./logging.js'), async (importOriginal) => {
+  const logging = await importOriginal();
+  return {
+    ...logging,
+    buildLoggerOptions(config) {
+      const options = logging.buildLoggerOptions({ ...config, NODE_ENV: 'development' });
+      if (typeof options !== 'object') throw new Error('logging is off');
+      return { ...options, stream: { write: (line: string) => logged.lines.push(line) } };
     },
-  }),
-}));
+  };
+});
 
 interface LogEntry {
   level: number;
@@ -37,6 +40,61 @@ function entries(msg: string): LogEntry[] {
 
 beforeEach(() => {
   logged.lines.length = 0;
+});
+
+describe('app log: request and user data', () => {
+  it('keeps unverified user IDs out of audit records and all user IDs out of log lines', async () => {
+    const audit = new InMemoryAuditStore();
+    const { app, mandateId } = await setupRevealableCard(makeClock(), audit);
+    const minted = (await requestRevealToken(app, mandateId)).json<RequestRevealTokenResponse>();
+    const headers = { 'x-user-id': 'unverified-user-marker', 'request-id': 'request-id-marker' };
+    const signIn = await app.inject({ method: 'GET', url: '/api/iframe/cards', headers });
+    expect(signIn.statusCode).toBe(401);
+    expect((await reveal(app, 'unknown-token-marker')).statusCode).toBe(401);
+    expect((await reveal(app, minted.reveal_token)).statusCode).toBe(200);
+    expect((await reveal(app, minted.reveal_token)).statusCode).toBe(401);
+    await app.close();
+
+    expect(
+      audit.events.slice(-4).map((row) => [row.event, row.userId, row.presentedUserId]),
+    ).toEqual([
+      ['auth_failed', null, null],
+      ['reveal_failed', null, null],
+      ['reveal_succeeded', USER_ID, USER_ID],
+      ['reveal_failed', USER_ID, null],
+    ]);
+    expect(JSON.stringify(audit.events)).not.toContain(headers['x-user-id']);
+    expect(JSON.stringify(audit.events)).not.toContain(headers['request-id']);
+    const logs = logged.lines.join('');
+    for (const value of [
+      headers['x-user-id'],
+      headers['request-id'],
+      USER_ID,
+      'unknown-token-marker',
+      minted.reveal_token,
+    ]) {
+      expect(logs).not.toContain(value);
+    }
+    expect(entries('audit_event')).toHaveLength(audit.events.length);
+  });
+
+  it('logs the route template without raw URLs or header values, including on 404', async () => {
+    const { app } = await buildTestApp();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/iframe/cards?name=query-marker',
+      headers: { host: 'host-marker.example', 'accept-version': 'version-marker' },
+    });
+    expect(res.statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/path-marker' })).statusCode).toBe(404);
+    await app.close();
+
+    expect(entries('incoming request')[0]?.req).toEqual({
+      method: 'GET',
+      url: '/api/iframe/cards',
+    });
+    expect(logged.lines.join('')).not.toMatch(/(host|query|path|version)-marker/);
+  });
 });
 
 describe('app log: authentication failures', () => {

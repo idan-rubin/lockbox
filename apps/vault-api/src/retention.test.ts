@@ -5,7 +5,7 @@ import { type AuditRecord, InMemoryAuditStore } from './audit/store.js';
 import { purgeExpired, schedulePurge } from './retention.js';
 import { InMemoryStore } from './store/memory.js';
 import { cardRecord } from './store/test-cards.js';
-import { insertTestRevealToken } from './store/test-tokens.js';
+import { insertTestRevealToken, saveTestRevealToken } from './store/test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './store/types.js';
 
 const TENANT = 'tenant-a';
@@ -39,6 +39,7 @@ function mandate(overrides: Partial<MandateRecord> = {}): MandateRecord {
 function revealToken(overrides: Partial<RevealTokenRecord> = {}): RevealTokenRecord {
   return {
     tokenHash: randomUUID(),
+    keyId: randomUUID(),
     tenantId: TENANT,
     userId: 'user-1',
     mandateId: randomUUID(),
@@ -118,7 +119,7 @@ describe('purgeExpired', () => {
     for (const card of [oldCard, recentCard, activeCard]) await store.insertCard(card);
     for (const m of [oldMandate, recentMandate]) await store.insertMandate(m);
     for (const token of [oldToken, revealToken({ mandateId: oldMandate.id }), recentToken])
-      await store.insertRevealToken(token);
+      await saveTestRevealToken(store, token);
     for (const days of [500, 401, 399]) await audit.record(auditRow(daysAgo(days)));
 
     const counts = await purgeExpired(deps, NOW, PERIODS);
@@ -179,7 +180,7 @@ describe('purgeExpired', () => {
     const old = mandate();
     await store.insertMandate(old);
     for (let i = 0; i < 5; i += 1) {
-      await store.insertRevealToken(revealToken({ mandateId: old.id }));
+      await saveTestRevealToken(store, revealToken({ mandateId: old.id }));
     }
     const purgeTokens = vi.spyOn(store, 'purgeRevealTokens');
     const purgeMandates = vi.spyOn(store, 'purgeMandates');

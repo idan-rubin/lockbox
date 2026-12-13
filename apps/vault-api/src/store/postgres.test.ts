@@ -157,6 +157,7 @@ describe('PostgresStore', () => {
     await store.insertCard(card);
     const token: RevealTokenRecord = {
       tokenHash: 'tok-1',
+      keyId: randomUUID(),
       tenantId,
       userId: 'user-1',
       mandateId: randomUUID(),
@@ -171,13 +172,13 @@ describe('PostgresStore', () => {
       db.delete(schema.mandates).where(eq(schema.mandates.id, token.mandateId)),
     ).rejects.toMatchObject({ cause: { code: '23503' } });
     // An unrelated insert error must not be mistaken for a mandate that disappeared.
-    await expect(store.insertRevealToken(token)).rejects.toMatchObject({
+    await expect(store.insertRevealToken(token, () => new Date())).rejects.toMatchObject({
       cause: { code: '23505' },
     });
     expect((await store.getRevealToken('tok-1'))?.consumedAt).toBeNull();
-    expect(await store.consumeRevealToken('tok-1', 'user-1', new Date())).not.toBeNull();
+    expect(await store.consumeRevealToken(token, 'user-1', () => new Date())).not.toBeNull();
     // Single-use: a second consume returns null.
-    expect(await store.consumeRevealToken('tok-1', 'user-1', new Date())).toBeNull();
+    expect(await store.consumeRevealToken(token, 'user-1', () => new Date())).toBeNull();
     expect((await store.getRevealToken('tok-1'))?.consumedAt).not.toBeNull();
   });
 });

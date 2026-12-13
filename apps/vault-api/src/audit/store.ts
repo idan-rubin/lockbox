@@ -28,7 +28,7 @@ export interface AuditRecord {
   tenantId: string | null;
   /** The user the credential or token is bound to; null when that is not known. */
   userId: string | null;
-  /** The user id the caller presented, where that can differ from the bound user. */
+  /** Only the verified, token-bound user id. Never store an unverified request header. */
   presentedUserId?: string | null;
   /** Who acted: 'key:<api key id>', 'session:<session id>', 'admin-cli' or 'system'. */
   actor?: string | null;
@@ -112,8 +112,6 @@ export class LoggingAuditStore implements AuditStore {
         event: record.event,
         outcome: record.outcome,
         tenantId: record.tenantId,
-        userId: record.userId,
-        presentedUserId: record.presentedUserId ?? undefined,
         actor: record.actor ?? undefined,
         mandateId: record.mandateId,
         cardId: record.cardId,

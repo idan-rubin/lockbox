@@ -20,9 +20,8 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
   data keys. With an external vault, the card record stores the provider's reference.
 - **CVV is transient.** Use the shortest window needed for authorization. See the
   [CVV handling requirements](#cvv-handling) below.
-- **Reveal is privileged** — single-use, short-lived, bound to (tenant, user, mandate,
-  card), and audited. Only the server secret key can mint a reveal token; the public
-  key can never reveal.
+- **Reveal is privileged.** A single-use reveal token is short-lived, audited and bound
+  to the issuing secret key, tenant, user, mandate and card. Only a server secret key can mint it.
 - **Isolated hosted fields** — card inputs render only on the dedicated fields origin;
   host applications must never receive or proxy raw card data.
 
@@ -66,16 +65,20 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
   configured, inserted into `reveal_events`. Each change made with `issue-key`, `rotate-key`,
   `revoke-key` or `set-tenant-status` and each run of the retention purge leaves a row as
   well. `verify-keys`, `rewrap-keys` and `scripts/seed-tenant.sh` leave none.
-- **[code]** A row holds the tenant, the user the credential or token is bound to, the user
-  id the caller presented where the two can differ, who acted, the mandate and card ids, the
-  event, the outcome, a reason code, the client address, the request id and the time. Who
-  acted is `key:<key id>`, `session:<session id>`, `admin-cli` for the admin commands or
-  `system` for the purge. It is empty for a reveal, which the reveal token alone authorizes,
-  and for a failed sign-in. A token is named by the first eight characters of its hash. Rows
-  exclude PANs, CVVs and raw tokens.
+- **[code]** A row holds the tenant, the user bound to the credential or token, the actor,
+  mandate and card IDs, event, outcome, reason code, client address, request ID and time.
+  The actor is `key:<key id>`, `session:<session id>`, `admin-cli` for admin commands or
+  `system` for the purge. It is empty for a reveal or failed sign-in. A token is named
+  by the first eight characters of its hash. Rows exclude PANs, CVVs and raw tokens.
+  Use a stable opaque customer identifier in `x-user-id`. Never use a credential, payment
+  detail or personal information as an identifier.
+- **[code]** Failed sign-ins and failed reveals leave `presented_user_id` empty. A known
+  reveal token supplies the bound user ID from storage. Only a verified match can populate
+  `presented_user_id` on a successful reveal or a reveal cap check. General audit logs omit
+  both user ID fields. Request logs use the method and route template, excluding raw URLs
+  and headers.
 - **[code]** A failed reveal is stored also when the presented token is unknown, up to the
-  limit below. That row has no tenant and no bound user; it keeps the presented user id, the
-  token-hash prefix and the client address.
+  limit below. That row has no tenant or user. It keeps the token-hash prefix and client address.
 - **[code]** Every failed sign-in is logged as `auth_failed` with a reason code, the client
   address and the request id. Each vault process stores at most 20 a minute from one client
   address as `auth_failed` rows. It stores at most 600 rows a minute in all for failed
@@ -125,6 +128,10 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
   command gives a key an expiry on request: only `rotate-key` sets one, on the old key. A
   revoked or expired key, or a key used from outside its ranges, gets `401 Invalid API key`.
   A tenant has a status; a tenant that is not `active` gets `403 Tenant is not active`.
+- **[code]** The vault rechecks the issuing key and tenant in the same transaction that
+  creates or consumes a reveal token. If revocation commits first, the key can no longer
+  mint a token. If minting commits first, `revoke-key` expires the new token along with
+  all other open tokens for the tenant. A token also stops working when its key expires.
 - **[code]** A reveal with a reveal token of a tenant that is not `active` is refused before
   anything is used up, with the `401` that an unknown token gets. It leaves a `reveal_failed`
   row with the reason `tenant_not_active`.
@@ -260,6 +267,15 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
   fails. Base images are pinned by digest and actions by commit SHA, and Dependabot tracks
   both. Both images take operating system updates at build time and run as a non-root user.
   The vault image ships without npm, npx, corepack and yarn.
+- **[code]** The wallet workflow checks the tag against the SDK version and requires
+  successful `main` CI on the tagged commit. The read-only build uploads a tarball.
+  Only the publish job has package write access. It checks the run's `wallet-release`
+  approval, tag, package metadata and SHA-256 digest, then publishes that tarball with
+  package scripts disabled.
+- **[operational]** Protect `main` and restrict creation of `wallet-v*` tags to release
+  administrators. Block tag updates and deletion. Configure required reviewers on the
+  `wallet-release` environment and limit deployments to wallet tags. Tag protection
+  matters because a tagged commit supplies the workflow itself.
 - **[operational]** Run a **patch-management** process: rebuild and redeploy so that running
   images pick up updates, and remediate what the scan and the dependency audit report on a
   defined SLA.

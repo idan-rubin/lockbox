@@ -401,8 +401,7 @@ async function revokeKey(
     return 1;
   }
   const { tenantId } = key;
-  // A reveal token does not name the key that asked for it, so every open one of the tenant
-  // ends, on a rerun as well.
+  // Keep the tenant-wide sweep, including on a rerun, even for tokens issued by other keys.
   const revealTokensEnded = changed
     ? result.revealTokensEnded
     : await store.expireRevealTokens(tenantId, at);

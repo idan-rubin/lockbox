@@ -65,10 +65,10 @@ Use this stack only for local development with test cards.
    the purchase details. Include `card_id` to select a saved card. Otherwise Lockbox
    uses the customer's default card. Use `CvvCollector` if the verification code (CVV)
    is missing or expired.
-4. **Reveal once.** Your backend requests a single-use token bound to the tenant, customer,
-   card, and mandate. When the backend redeems the token, Lockbox deletes the CVV and
-   records the reveal before returning the card details. Your backend submits the payment
-   to your processor.
+4. **Reveal once.** Your backend requests a single-use token bound to the issuing key,
+   tenant, customer, card, and mandate. When the backend redeems the token, Lockbox
+   deletes the CVV and records the reveal before returning the card details. Your
+   backend submits the payment to your processor.
 
 Keep the card number, CVV, and reveal token out of agent prompts, tool results, and logs.
 
@@ -95,6 +95,9 @@ and [working example](e2e/tests/round-trip.spec.ts).
 
 The [wallet SDK](packages/wallet) builds from source with the repository. Installing
 `@idan-rubin/lockbox-wallet` separately requires access to [GitHub Packages](https://github.com/users/idan-rubin/packages/npm/package/lockbox-wallet).
+
+Choose a stable, opaque user ID for each customer. Keep personal details, payment data,
+and credentials out of the ID.
 
 Implement `POST /checkout/session` in your application. Derive the user ID from the
 signed-in customer, call the vault's `POST /api/v2/session` on the server, and return
@@ -140,8 +143,9 @@ different environments.
   The production deployment uses TLS for PostgreSQL and Redis, and Vault Transit for
   envelope encryption. Configure trusted proxies, network policies, and dedicated HTTPS
   origins before rollout.
-- **Existing vault** — Read the [upgrade checklist](infra/k8s/README.md#before-the-first-deploy-over-a-vault-that-already-stores-cards)
-  before deploying over stored cards. Plan for [changes that require stopping the vault](infra/k8s/README.md#when-to-stop-the-vault).
+- **Database setup** — Start with an empty PostgreSQL database. The vault creates its
+  schema on first start. Earlier development schemas have no in-place upgrade path.
+  Preserve any data you need before switching databases.
 - **Operations** — Review [key rotation](infra/k8s/README.md#commands-in-the-vault-pod),
   [retention](SECURITY.md#data-retention--purge-pci-dss-req-3), and
   [monitoring](SECURITY.md#monitoring--incident-response-pci-dss-req-10-11).

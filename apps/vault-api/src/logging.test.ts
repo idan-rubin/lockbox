@@ -234,6 +234,15 @@ describe('createLogger', () => {
     expect(JSON.parse(lines[1] ?? '')).toMatchObject({ err: { type: 'Error', code: '22P02' } });
   });
 
+  it('redacts user IDs even in structured fields outside the audit logger', () => {
+    const { logger, lines } = capture({ NODE_ENV: 'development' });
+    logger.info({ userId: 'bound-marker', context: { presentedUserId: 'presented-marker' } });
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({
+      userId: '[REDACTED]',
+      context: { presentedUserId: '[REDACTED]' },
+    });
+  });
+
   it('writes plain JSON lines to the stream when pretty printing is on', () => {
     const { logger, lines } = capture({ NODE_ENV: 'development', LOG_PRETTY: 'true' });
     logger.info('a line');
