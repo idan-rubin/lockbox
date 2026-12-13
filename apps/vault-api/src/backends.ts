@@ -73,6 +73,9 @@ export async function createBackends(
     // A silent Redis fails each command at the deadline and is reconnected, so requests
     // error instead of hanging and readiness takes the pod out of rotation.
     const client = new IORedis(config.REDIS_URL, {
+      // Keep the RESP2 handshake. With RESP3, ioredis can extend both deadlines
+      // when Redis announces maintenance.
+      protocol: 2,
       commandTimeout: REDIS_TIMEOUT_MS,
       socketTimeout: REDIS_TIMEOUT_MS,
       // Reconnect for fresh requests. A queued or replayed write could overwrite a
