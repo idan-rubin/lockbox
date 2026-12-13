@@ -75,6 +75,11 @@ export async function createBackends(
     const client = new IORedis(config.REDIS_URL, {
       commandTimeout: REDIS_TIMEOUT_MS,
       socketTimeout: REDIS_TIMEOUT_MS,
+      // Reconnect for fresh requests. A queued or replayed write could overwrite a
+      // newer CVV or charge a request twice after its caller already saw an error.
+      enableOfflineQueue: false,
+      autoResendUnfulfilledCommands: false,
+      maxRetriesPerRequest: 0,
     });
     if (redisErrors) client.on('error', redisErrors.record);
     redis = client;

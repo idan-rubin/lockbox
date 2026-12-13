@@ -112,7 +112,7 @@ describe('a command in the vault pod and the terminal', { timeout: 120_000 }, ()
     expect(run.status).toBe(0);
     const pod = '-n lockbox vault-api-live -- node';
     expect(lines(run.calls, /^timeout .* kubectl .*$/gm)).toEqual([
-      `timeout --foreground -k 10 600 kubectl --context prod-cluster exec ${pod} dist/admin.js verify-keys`,
+      `timeout --foreground -k 10 600 kubectl --context prod-cluster exec -i ${pod} dist/admin.js verify-keys-for-retirement`,
       `timeout --foreground -k 10 600 kubectl --context prod-cluster exec ${pod} dist/admin.js verify-keys`,
       `timeout --foreground -k 10 600 kubectl --context prod-cluster exec -i ${pod} dist/seed.js`,
     ]);

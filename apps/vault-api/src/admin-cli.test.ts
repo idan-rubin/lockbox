@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -16,7 +17,7 @@ const USAGE = `${[
 ].join('\n')}\n`;
 const TENANT = '11111111-1111-4111-8111-111111111111';
 
-function admin(args: string[], env: NodeJS.ProcessEnv = { NODE_ENV: 'test' }) {
+function admin(args: string[], env: NodeJS.ProcessEnv = { NODE_ENV: 'test' }, stdin = '') {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
     const child = execFile(
       process.execPath,
@@ -24,6 +25,7 @@ function admin(args: string[], env: NodeJS.ProcessEnv = { NODE_ENV: 'test' }) {
       { cwd: APP_DIR, env },
       (_err, stdout, stderr) => resolve({ code: child.exitCode, stdout, stderr }),
     );
+    child.stdin?.end(stdin);
   });
 }
 
@@ -48,7 +50,44 @@ describe('admin entry point', { timeout: 30_000 }, () => {
     }
   });
 
-  // No NODE_ENV here either: a command line that is not usable ends before anything is loaded.
+  it('checks the retirement target before opening the database, without echoing settings', async () => {
+    const target = {
+      NODE_ENV: 'test',
+      LOCKBOX_SESSION_SECRET: 's'.repeat(48),
+      DATABASE_URL: 'postgres://vault:private@127.0.0.1:1/target',
+      LOCKBOX_KMS: 'transit',
+      LOCKBOX_TRANSIT_ADDR: 'https://transit.example.test/',
+      LOCKBOX_TRANSIT_TOKEN: 'fixture',
+      LOCKBOX_TRANSIT_KEY_NAME: 'cards',
+    };
+    const digest = createHash('sha256')
+      .update(
+        [target.DATABASE_URL, target.LOCKBOX_TRANSIT_ADDR, target.LOCKBOX_TRANSIT_KEY_NAME].join(
+          '\0',
+        ),
+      )
+      .digest('hex');
+    // Only a matching target reaches the database. Port 1 has no PostgreSQL server.
+    const matched = await admin(['verify-keys-for-retirement'], target, digest);
+    expect(matched.code).toBe(1);
+    expect(matched.stderr).toContain('database error ECONNREFUSED');
+
+    for (const change of [
+      { DATABASE_URL: 'postgres://vault:private@127.0.0.1:1/old' },
+      { LOCKBOX_TRANSIT_ADDR: 'https://other.example.test/' },
+      { LOCKBOX_TRANSIT_KEY_NAME: 'other' },
+      { LOCKBOX_KMS: 'local', LOCKBOX_ALLOW_LOCAL_KMS: 'true', LOCKBOX_KMS_SECRET: 'k'.repeat(48) },
+    ]) {
+      expect(await admin(['verify-keys-for-retirement'], { ...target, ...change }, digest)).toEqual(
+        {
+          code: 2,
+          stdout: '',
+          stderr: 'Key retirement requires the target database and Transit key in this pod\n',
+        },
+      );
+    }
+  });
+
   it('rejects a key command whose arguments it cannot use before it loads anything', async () => {
     for (const args of [
       ['issue-key'],

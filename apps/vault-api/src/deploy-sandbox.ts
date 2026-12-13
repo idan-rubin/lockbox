@@ -96,8 +96,12 @@ const STUBS: Record<string, string[]> = {
     '      esac',
     '    done',
     '    ;;',
-    // Lists a pod that is not running, or one that is shutting down, first unless the caller
-    // filters them out.
+    // A drain must include pending and terminating pods.
+    '  *" get pods "*" -o name "*)',
+    '    [ -z "${STUB_DRAIN_GET_FAIL:-}" ] || fail "could not list all pods"',
+    '    printf "%s" "${STUB_REMAINING_PODS:-}"',
+    '    ;;',
+    // For exec, list pending and terminating pods first unless the caller filters them out.
     '  *" get pods "*)',
     '    case "$*" in',
     '      *--field-selector=status.phase=Running*) ;;',
@@ -114,6 +118,7 @@ const STUBS: Record<string, string[]> = {
     '    [ -z "${STUB_GET_DEPLOY_FAIL:-}" ] || fail "cannot reach the cluster"',
     '    [ -n "${STUB_LIVE_KMS+set}" ] || absent "$*"',
     '    printf "deployment=vault-api\\nNODE_ENV=development\\n"',
+    '    printf "replicas=%s\\n" "${STUB_REPLICAS-2}"',
     '    provider="${STUB_LIVE_PROVIDER-envelope}"',
     '    [ -z "$provider" ] || printf "LOCKBOX_VAULT_PROVIDER=%s\\n" "$provider"',
     '    [ -z "$STUB_LIVE_KMS" ] || printf "LOCKBOX_KMS=%s\\n" "$STUB_LIVE_KMS"',
@@ -423,6 +428,7 @@ export const appliedHash = (applied: string) =>
 
 /** The vault-api Deployment the cluster runs: its key custody. */
 export const RUNNING = {
-  local: { STUB_LIVE_KMS: 'local' },
+  // The successful migration fixtures model a local vault the operator already stopped.
+  local: { STUB_LIVE_KMS: 'local', STUB_REPLICAS: '0' },
   transit: { STUB_LIVE_KMS: 'transit' },
 } as const;

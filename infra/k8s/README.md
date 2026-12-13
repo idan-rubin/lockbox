@@ -107,9 +107,10 @@ commands above generate both.
 - At image build time, set `VITE_VAULT_API_URL` to the vault API and
   `VITE_ALLOWED_ORIGINS` to the comma-separated embedding origins. The hosted-fields
   image uses these values for the browser bundle and nginx Content Security Policy.
-- `./scripts/deploy.sh prod` deploys envelope encryption with Vault Transit and nothing
-  else. The vault API also supports an external vault
-  (`LOCKBOX_VAULT_PROVIDER=provider-backed`), but this deploy path cannot deploy it.
+- `./scripts/deploy.sh prod` uses envelope encryption with Vault Transit. It refuses an
+  existing `provider-backed` vault because its external references cannot be read as
+  envelopes. Migrate those cards and the vault to envelope storage separately before
+  using this deploy path.
 - The deploy requires `LOCKBOX_TRANSIT_ADDR`, an `https://` address, and one way to sign in
   to the key service, chosen with `LOCKBOX_TRANSIT_AUTH`. Any other value is refused.
   - `token`, the default, needs `LOCKBOX_TRANSIT_TOKEN`. The token is long-lived, so in
@@ -249,6 +250,9 @@ does not start in production without the list.
      or one that points at `localhost` or `127.0.0.1`
    - with Transit sign-in settings that
      [Per-environment configuration](#per-environment-configuration) rules out
+   - over a `provider-backed` vault, or before you
+     [stop the vault](#when-to-stop-the-vault) for a switch from local keys to Transit
+     or a change to `REDIS_URL`
    - with a `LOCKBOX_TRUST_PROXY` or `VAULT_EGRESS` entry outside the limits under
      [Network policies](#network-policies)
    - when one of the four limits or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
@@ -265,11 +269,10 @@ does not start in production without the list.
      `LOCKBOX_DATABASE_MOVED=true` is not set. An address that differs only in `sslmode` is
      the same database and needs no setting.
 2. It builds and pushes both images and pins them by registry digest.
-3. It writes the namespace and `lockbox-secrets`. It keeps the `LOCKBOX_SESSION_SECRET` the
-   secret holds and generates one when it holds none. A setting of the values file that is no
-   longer set is taken out of the secret, and the deploy prints the name of each key it
-   removes before it does. Keys in the secret that the deploy does not manage are kept as
-   they are, and the deploy prints their names too.
+3. It writes the namespace and `lockbox-secrets`. It generates a new `LOCKBOX_SESSION_SECRET`
+   when the secret holds none or the Redis address changes. Otherwise it keeps the current
+   one. It removes settings dropped from the values file and keeps keys it does not manage.
+   It prints the names of both.
 4. It applies the network policies, then the workloads, then the ingress: a Traefik
    `IngressRoute` and a cert-manager `Certificate`.
 5. It waits for the rollout. The image digests and a hash of the settings go out in one
@@ -326,10 +329,38 @@ The first rollout of this release does the following to a vault that already run
   which runs after the rollout. Take that entry out of `LOCKBOX_SEED` and deploy again. A key
   that is already stored keeps working without its entry.
 
-If a deploy stops partway, fix the cause and run it again before anything else. That also
-puts things right when it stopped after it wrote `lockbox-secrets` and before the rollout.
-Until then a pod that restarts reads the new settings with the image of the last rollout.
-The next section says how to go back instead.
+If a deploy stops partway, fix the cause and run it again. A pod that restarts after the
+secret changes but before the rollout reads the new settings with the old image.
+
+### When to stop the vault
+
+Plan downtime for either of these production changes. Routine deploys can roll out with
+the vault running.
+
+- **Local KMS to Transit.** Stop the old pods even when the database stays in place. They
+  cannot read cards or CVVs that a new pod wraps with Transit.
+- **Any change to `REDIS_URL`**, including a password or TLS change. This also applies when
+  the old address is missing but the vault has a session secret. Redis holds session
+  revocations. To keep revoked sessions from becoming valid again, the deploy generates a
+  new signing secret and removes `LOCKBOX_SESSION_PREVIOUS_SECRET` from `lockbox-secrets`.
+  All open sessions end. Leave `LOCKBOX_SESSION_PREVIOUS_SECRET` out of both the values
+  file and the shell for this deploy.
+
+The deploy checks that you stopped the vault. It never scales it down for you. Before
+running these commands, check that `kubectl config current-context` matches
+`LOCKBOX_KUBE_CONTEXT` in `scripts/values.prod.env`.
+
+```bash
+kubectl -n lockbox scale deploy/vault-api --replicas=0
+kubectl -n lockbox wait --for=delete pod -l app=vault-api --timeout=180s
+kubectl -n lockbox get pods -l app=vault-api
+```
+
+Wait until the last command lists **no pods**, including terminating ones. Complete any
+database copy before deploying. Allow time for both image builds. Applying the overlay
+restores the replica count.
+If the deploy fails before that point, the vault stays at zero replicas until you retry
+or restore the previous settings and scale it back up.
 
 ### Before the first deploy over a vault that already stores cards
 
@@ -348,8 +379,8 @@ The deploy guards both:
   `lockbox-secrets`, else from `LOCKBOX_KMS_SECRET` in `lockbox-secrets`. A key it takes
   from the secret is copied byte for byte. A previous key only decrypts. New cards are
   wrapped by Transit.
-- It keeps that key under its old name as well until you retire it, so that a pod of the
-  earlier release that restarts during the change still finds its key.
+- It keeps that key under its old name as well until you retire it, so the earlier release
+  can still find its key if you roll back.
 - It refuses to run when the running vault uses a local key and no copy of that key is
   found, and when `DATABASE_URL` differs from the one the running vault uses. Step 4 and the
   two cases at the end of this section say how to proceed then.
@@ -368,9 +399,10 @@ The deploy guards both:
     When it tried cards and none unwrapped, the key under that name is not the one that
     wrapped them, and the check fails.
 
-  The new pods then do not become ready, the deploy stops, and the pods of the earlier
-  release keep serving. A stored reference that does not parse is logged as a warning and
-  does not stop the vault. A startup probe allows these checks up to five minutes.
+  A failed check keeps the new pods from becoming ready. If you stopped the vault for
+  this deploy, it stays unavailable until a pod becomes ready. A stored reference that
+  does not parse is logged as a warning. A startup probe allows these checks up to five
+  minutes.
 
 - After the rollout the deploy runs `verify-keys`, which checks every stored card. The deploy
   fails when the report counts a card as `unknown` or `unreadable`.
@@ -395,10 +427,8 @@ Steps:
      cluster that enforces NetworkPolicy, the running vault loses a database or Redis that
      runs inside the `lockbox` namespace at that moment. `VAULT_EGRESS` cannot name a Service
      inside the cluster, so the policies do not let the new vault reach such a datastore
-     either. Move the datastores out of the cluster before the first deploy, or plan the
-     first deploy as downtime: step 4 moves the database with the vault stopped. Production
-     also requires Redis over TLS with a password, and a database address that sets
-     `sslmode=verify-full`.
+     either. Prepare external datastores before the deploy. Step 4 covers copying the
+     database while the vault is stopped.
    - Ingress controller. `INGRESS_NAMESPACE` must be the namespace the ingress controller
      really runs in. The policies admit inbound traffic only from that namespace. An
      installation that used another ingress controller in another namespace loses inbound
@@ -434,22 +464,20 @@ Steps:
    `DATABASE_URL` must end with `?sslmode=verify-full`. A CVV that waits in the old Redis is
    not carried over. CVVs live for an hour at most.
 
-4. Deploy. On a cluster that enforces NetworkPolicy, a card database inside the cluster has
-   to move (step 2). When the database stays where it is:
+4. [Stop the vault](#when-to-stop-the-vault) before switching from the local KMS to
+   Transit, changing `REDIS_URL` or copying the database. Wait for all vault pods to
+   disappear. If the database stays in place, including when the address only gained
+   `?sslmode=verify-full`, run the usual deploy.
 
    ```bash
    ./scripts/deploy.sh prod
    ```
 
-   That is also the command when the address only gained `?sslmode=verify-full`.
-
-   When the database moves, stop the vault first so that the copy is complete. Note how many
-   cards the old database holds, copy it to the new `DATABASE_URL` with your database's own
-   tools, then confirm the move to the deploy:
+   When the database moves, count the cards in the old database while the vault is stopped.
+   Copy the database to the new `DATABASE_URL` with your database's own tools, then confirm
+   the move for this deploy.
 
    ```bash
-   kubectl -n lockbox scale deploy/vault-api --replicas=0
-   # Note the card count, then copy the card database to the new DATABASE_URL.
    LOCKBOX_DATABASE_MOVED=true ./scripts/deploy.sh prod
    ```
 
@@ -517,7 +545,11 @@ Steps:
    - while the running vault still uses the local key
    - when `DATABASE_URL` differs in any way from the one in `lockbox-secrets`, `sslmode`
      included, also with `LOCKBOX_DATABASE_MOVED=true`
-   - when `verify-keys` on the running vault exits non-zero, or its report does not show
+   - when `REDIS_URL` changes in the same deploy
+   - when the running pod lacks this release's `verify-keys-for-retirement` command, or
+     its database URL, Transit address or Transit key name differs from the target.
+     Finish the configuration change in a separate deploy before retiring the key.
+   - when that command fails to verify every card or its report does not show
      `"previous":0`
 
    Otherwise it removes the key from `lockbox-secrets` under all four names
@@ -528,22 +560,26 @@ Steps:
    report shows `unknown` and `unreadable` at `0`: delete the backups of step 1, and the old
    in-cluster database and Redis with their volumes once nothing reads them.
 
-Going back: `kubectl -n lockbox rollout undo deploy/vault-api` returns the vault to the
-revision before the last rollout. After more than one deploy of this release,
+**Going back.** Check which revision was applied before undoing a rollout. If the deploy
+stopped before applying the overlay, the previous revision is still in place.
+After more than one deploy of this release,
 `kubectl -n lockbox rollout history deploy/vault-api` lists the revisions and
-`--to-revision=<n>` chooses the one to return to. Pods that start after that read
-`lockbox-secrets` as the deploy wrote it.
+`--to-revision=<n>` chooses the one to return to.
 
 The release before this one checks only whether a key is revoked. It knows no expiry, no
 tenant status and no address ranges. Before you go back to it, revoke with `revoke-key` every
 key that must stay refused: each key that has expired (for example the old key after a
 rotation) and each key of a suspended tenant.
 
-This is also the way back when the new pods do not become ready. The deploy then stops, and
-the pods of the earlier release keep serving under the new network policies. When they need
-what the policies now deny, delete the policies as well. The next deploy applies them again.
+Before switching back to the local KMS or the old Redis, [stop the vault](#when-to-stop-the-vault)
+again. `rollout undo` restores the pod template only. Check the database, Redis and key
+settings in `lockbox-secrets` before restarting. If you switch Redis back, use a fresh
+session secret and omit the previous one. Restore the replica count after the rollback.
+If the earlier pods need connections the new network policies deny, remove those policies
+as well. The next deploy applies them again.
 
 ```bash
+# Only if the new pod template was applied.
 kubectl -n lockbox rollout undo deploy/vault-api
 # Only when the earlier pods need what the policies deny:
 kubectl -n lockbox delete networkpolicy default-deny allow-dns vault-api-ingress \
@@ -622,9 +658,10 @@ error and ends with exit code 1, and so does a deploy that seeds. New keys shoul
 
 ### Rotating the session secret
 
-The deploy keeps the `LOCKBOX_SESSION_SECRET` that `lockbox-secrets` holds and generates one
-when it holds none. The vault accepts `LOCKBOX_SESSION_PREVIOUS_SECRET` for verifying
-sessions only, so the session secret can be changed without ending open sessions:
+Use this procedure with an unchanged `REDIS_URL`. A
+[Redis change](#when-to-stop-the-vault) ends all sessions. Otherwise the vault can verify
+open sessions with `LOCKBOX_SESSION_PREVIOUS_SECRET` while it signs new ones with the new
+secret.
 
 1. Take the current secret as the previous one and remove it from `lockbox-secrets`, so that
    the deploy generates a new one. Pods read the secret only when they start: the running
@@ -668,9 +705,9 @@ every open session at the next deploy. Browsers get a new one from the host appl
 
 ### When the deploy refuses a secret the cluster holds
 
-The deploy carries the secrets that `lockbox-secrets` already holds forward as they are. It
-stops, before it changes anything, when one of them is a value the vault would not start
-with. Its message names the key and never shows the value. A development value is one of the
+The deploy checks the secrets it carries forward from `lockbox-secrets` before changing
+anything. If the vault would refuse a value, the deploy stops and names the key without
+showing the value. A development value is one of the
 placeholders that the vault refuses outside development (`DEV_SECRET_LITERALS` in
 `apps/vault-api/src/config.ts`).
 

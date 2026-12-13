@@ -38,6 +38,8 @@
 #                                    (also by no longer setting it). The deploy stops otherwise;
 #                                    this is never written to the cluster
 #
+# Stop the vault before switching from local KMS to Transit or changing REDIS_URL in prod.
+# A new Redis address ends all sessions, since the old server holds their revocations.
 # Changing the KMS or the database under stored cards (prod; see infra/k8s/README.md):
 #   LOCKBOX_KMS_PREVIOUS_SECRET LOCKBOX_KMS_PREVIOUS_KEY_ID   key that wrapped the stored cards,
 #                                         when it is not in the cluster's lockbox-secrets
@@ -394,6 +396,8 @@ PREVIOUS_SECRET="" # base64, as lockbox-secrets holds it
 PREVIOUS_KEY_ID=""
 EGRESS_RULES=""
 RETIRE=false
+RESET_SESSIONS=false
+REQUIRE_DRAIN=false
 EXAMPLE_HOST='(^|[^A-Za-z0-9-])example(\.(com|net|org))?($|[^A-Za-z0-9.-])'
 # How the vault signs in to the transit KMS: with a token it is given, or as its own service
 # account.
@@ -530,14 +534,30 @@ if [ -n "${LOCKBOX_KUBE_CONTEXT:-}" ]; then
     "LOCKBOX_KUBE_CONTEXT in $VALUES"
 fi
 
-# What the cluster holds today, read once. --ignore-not-found tells "not there" (nothing is
-# printed) from "could not read" (kubectl fails and the deploy stops here), so that a key that
-# could not be read never passes for a key that is not there.
+# --ignore-not-found prints nothing for an absent resource. A read error must stop
+# the deploy so an unreadable key can never pass for a missing one.
 log "Reading lockbox-secrets and the vault Deployment"
 LIVE_SECRET="$("${KUBECTL[@]}" get secret lockbox-secrets -n "$NS" --ignore-not-found \
   -o go-template='{{range $k, $v := .data}}{{$k}}={{$v}}{{"\n"}}{{end}}')"
-LIVE_DEPLOY="$("${KUBECTL[@]}" get deploy vault-api -n "$NS" --ignore-not-found \
-  -o go-template='deployment={{.metadata.name}}{{"\n"}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}')"
+read_deployment() {
+  "${KUBECTL[@]}" get deploy vault-api -n "$NS" --ignore-not-found \
+    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
+}
+LIVE_DEPLOY="$(read_deployment)"
+
+# The operator scales down. Check desired replicas as well as every pod, including those
+# still terminating. Recheck after the image builds in case the old vault came back.
+require_stopped_vault() {
+  local pods
+  if [ -n "$LIVE_DEPLOY" ] && [ "$(live_env replicas)" != 0 ]; then
+    refuse "stop the vault before switching from local KMS to Transit or changing REDIS_URL." \
+      "Scale deploy/vault-api to zero and wait for all vault pods to exit (infra/k8s/README.md)"
+  fi
+  pods="$("${KUBECTL[@]}" get pods -n "$NS" -l app=vault-api -o name)" \
+    || refuse "could not check that the old vault pods are gone"
+  [ -z "$pods" ] || refuse "wait for all old vault pods to exit before this cutover (infra/k8s/README.md)"
+}
+
 # These lines go back into the secret, so anything but NAME=base64 stops the deploy.
 SECRET_LINE='^[-._A-Za-z0-9]+=([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$'
 while IFS= read -r line; do
@@ -637,11 +657,27 @@ if [ "$ENV" = prod ]; then
   # lockbox-secrets, else from its default.
   LIVE_PROVIDER="$(live_env LOCKBOX_VAULT_PROVIDER)"
   if [ -z "$LIVE_PROVIDER" ]; then LIVE_PROVIDER="$(live_value LOCKBOX_VAULT_PROVIDER)"; fi
+  [ "${LIVE_PROVIDER:-envelope}" = envelope ] || refuse \
+    "the existing vault does not use envelope storage. Migrate provider-backed references" \
+    "separately before deploying Transit (infra/k8s/README.md)"
   LIVE_KMS="$(live_env LOCKBOX_KMS)"
   if [ -z "$LIVE_KMS" ]; then LIVE_KMS="$(live_value LOCKBOX_KMS)"; fi
   LIVE_LOCAL_KMS=false
-  if [ -n "$LIVE_DEPLOY" ] && [ "${LIVE_PROVIDER:-envelope}" = envelope ] && [ "${LIVE_KMS:-local}" = local ]; then
+  if [ -n "$LIVE_DEPLOY" ] && [ "${LIVE_KMS:-local}" = local ]; then
     LIVE_LOCAL_KMS=true
+    REQUIRE_DRAIN=true
+  fi
+
+  # The denylist lives in Redis. An empty replacement would accept revoked sessions signed
+  # with either old secret. Treat even a password/TLS change as a possible change of server.
+  live_exact REDIS_URL
+  if [ "$LIVE_EXACT" != "$REDIS_URL" ] && \
+    { live_has REDIS_URL || live_has LOCKBOX_SESSION_SECRET || live_has LOCKBOX_SESSION_PREVIOUS_SECRET; }; then
+    [ "$RETIRE" = false ] || refuse "change REDIS_URL separately from retiring a card key"
+    [ -z "${LOCKBOX_SESSION_PREVIOUS_SECRET:-}" ] || refuse \
+      "unset LOCKBOX_SESSION_PREVIOUS_SECRET when changing REDIS_URL. All sessions must end"
+    RESET_SESSIONS=true
+    REQUIRE_DRAIN=true
   fi
 
   if [ "$RETIRE" = true ]; then
@@ -660,8 +696,13 @@ if [ "$ENV" = prod ]; then
     log "Checking that no stored card needs the previous key"
     VAULT_POD="$(vault_pod)" || refuse "the previous key stays until a running vault has checked the stored cards"
     find_timeout_tool
-    KEY_REPORT="$(pod_exec -n "$NS" "$VAULT_POD" -- node dist/admin.js verify-keys)" \
-      || refuse "verify-keys failed on the running vault, so the previous key stays"
+    # An interrupted deploy can leave the Secret ahead of the running pod. The very process
+    # checking the cards must match this target. Keep credentials out of arguments and logs.
+    TARGET_HASH="$(printf '%s\0%s\0%s' "$DATABASE_URL" "$LOCKBOX_TRANSIT_ADDR" "${LOCKBOX_TRANSIT_KEY_NAME:-lockbox}" \
+      | openssl dgst -sha256 | awk '{print $NF}')"
+    KEY_REPORT="$(pod_exec -i -n "$NS" "$VAULT_POD" -- node dist/admin.js verify-keys-for-retirement <<< "$TARGET_HASH")" \
+      || refuse "verify-keys failed on the running vault, so the previous key stays." \
+        "Deploy the target database, Transit settings and current release first"
     echo "$KEY_REPORT"
     case "$KEY_REPORT" in
       *'"previous":0,'*) ;;
@@ -695,6 +736,8 @@ if [ "$ENV" = prod ]; then
   fi
 fi
 
+if [ "$REQUIRE_DRAIN" = true ]; then require_stopped_vault; fi
+
 # --- 1. Build + push images (hosted-fields bakes its origin + CSP at build time) ----------
 # A failed build stops here, before the cluster is touched.
 # A production image is built from nothing: a cached layer that installed operating system
@@ -712,6 +755,12 @@ docker build ${NO_CACHE:+--no-cache} --platform "$PLATFORM" -f apps/hosted-field
   -t "$FIELDS_IMG" .
 docker push "$FIELDS_IMG"
 FIELDS_REF="$(pushed_ref "$FIELDS_IMG")"
+
+if [ "$REQUIRE_DRAIN" = true ]; then
+  DEPLOY_AFTER_BUILD="$(read_deployment)"
+  [ "$DEPLOY_AFTER_BUILD" = "$LIVE_DEPLOY" ] || refuse "the vault Deployment changed during the build. Check it and retry"
+  require_stopped_vault
+fi
 
 # --- 2. Namespace + lockbox-secrets (all runtime config; reuse crypto across re-runs) ----
 log "Namespace + lockbox-secrets"
@@ -757,7 +806,13 @@ add_value DATABASE_URL "$DATABASE_URL"
 add_value REDIS_URL "$REDIS_URL"
 add_value LOCKBOX_IFRAME_ORIGIN "$IFRAME_ORIGIN"
 add_value LOCKBOX_FRAME_ANCESTORS "$ALLOWED_ORIGINS"
-add_kept_or_generated LOCKBOX_SESSION_SECRET
+if [ "$RESET_SESSIONS" = true ]; then
+  log "Redis address changed. Ending existing sessions"
+  NEW_SESSION_SECRET="$(openssl rand -hex 32)"
+  add_value LOCKBOX_SESSION_SECRET "$NEW_SESSION_SECRET"
+else
+  add_kept_or_generated LOCKBOX_SESSION_SECRET
+fi
 if [ "$ENV" = local ]; then
   add_kept_or_generated LOCKBOX_KMS_SECRET
   add_value LOCKBOX_KMS_KEY_ID local-dev
@@ -980,7 +1035,7 @@ log "Waiting for rollout"
 # A vault that cannot use its key, or that finds stored cards under a key it does not hold,
 # does not start, so the rollout never ends.
 "${KUBECTL[@]}" -n "$NS" rollout status deploy/vault-api --timeout=240s || {
-  echo "the new vault did not become ready. Pods of the earlier release keep serving." >&2
+  echo "the new vault did not become ready. Check the available replicas before sending traffic." >&2
   echo "The log of a new pod says why: kubectl -n $NS get pods -l app=vault-api," \
     "then kubectl -n $NS logs <pod>" >&2
   exit 1

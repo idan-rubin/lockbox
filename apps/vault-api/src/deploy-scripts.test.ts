@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -163,7 +164,7 @@ describe('deploy.sh', { timeout: 60_000 }, () => {
     expect(run.status).not.toBe(0);
     expect(run.calls).not.toContain('rollout status deploy/hosted-fields');
     expect(run.output).toContain('the new vault did not become ready');
-    expect(run.output).toContain('Pods of the earlier release keep serving');
+    expect(run.output).toContain('Check the available replicas');
     expect(run.output).toContain('kubectl -n lockbox logs');
     expect(run.calls).not.toMatch(/ exec |port-forward/);
     expect(readFileSync(box.hashPatch('prod'), 'utf8')).toBe(hashPatch);
@@ -322,9 +323,7 @@ describe('deploy.sh reading the cluster', { timeout: 60_000 }, () => {
     }
     for (const accepted of [
       deploy({ LOCKBOX_KMS: 'transit' }, unset),
-      deploy({ LOCKBOX_VAULT_PROVIDER: 'provider-backed' }, unset),
       deploy({ LOCKBOX_KMS: 'local' }, RUNNING.transit),
-      deploy({}, { STUB_LIVE_KMS: '', STUB_LIVE_PROVIDER: 'provider-backed' }),
     ]) {
       expect(accepted.status).toBe(0);
     }
@@ -341,7 +340,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
       LOCKBOX_KMS_KEY_ID: 'legacy\n',
       LOCKBOX_SESSION_SECRET: 'a-live-session-secret-of-the-cluster\n\n',
     };
-    box.liveSecret({ ...sameDatabase, ...carried });
+    box.liveSecret({ ...sameDatabase, REDIS_URL: VALUES.prod.REDIS_URL, ...carried });
 
     const cutover = box.deploy('prod', RUNNING.local);
 
@@ -377,7 +376,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
       LOCKBOX_TRANSIT_TOKEN: 'a-transit-token-that-must-stay-private',
     };
     const box = sandbox();
-    box.liveSecret(held);
+    box.liveSecret({ ...held, REDIS_URL: given.REDIS_URL });
 
     const runs = [
       box.deploy('prod', { ...RUNNING.local, ...given }),
@@ -472,6 +471,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
     const box = sandbox();
     box.liveSecret({
       ...sameDatabase,
+      REDIS_URL: VALUES.prod.REDIS_URL,
       LOCKBOX_SESSION_SECRET: 'a-live-session-secret-of-the-cluster',
       LOCKBOX_KMS_PREVIOUS_SECRET: 'the-old-key',
       LOCKBOX_KMS_PREVIOUS_KEY_ID: 'local-dev',
@@ -728,7 +728,7 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
     expect(run.status).toBe(0);
     expect(
       run.calls.match(
-        /^kubectl --context prod-cluster exec .* node dist\/admin\.js verify-keys$/gm,
+        /^kubectl --context prod-cluster exec .* node dist\/admin\.js verify-keys(?:-for-retirement)?$/gm,
       ),
     ).toHaveLength(2);
     expect(run.calls.lastIndexOf('node dist/admin.js verify-keys')).toBeGreaterThan(
@@ -739,6 +739,36 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
     const unreadable = box.deploy('prod', { ...retire, STUB_VERIFY_FAIL: 'after-rollout' });
     expect(unreadable.status).not.toBe(0);
     expect(unreadable.output).toContain('verify-keys failed');
+  });
+
+  it('binds the retirement check to the requested database and Transit settings after a failed apply', () => {
+    const box = sandbox();
+    box.liveSecret({
+      DATABASE_URL: 'postgresql://vault:pw@old.example.test:5432/lockbox',
+      LOCKBOX_KMS_PREVIOUS_SECRET: 'the-old-key',
+      LOCKBOX_KMS_PREVIOUS_KEY_ID: 'local-dev',
+    });
+    const interrupted = box.deploy('prod', {
+      ...RUNNING.transit,
+      LOCKBOX_DATABASE_MOVED: 'true',
+      STUB_APPLY_K_FAIL: '1',
+    });
+    expect(interrupted.status).not.toBe(0);
+    expect(interrupted.calls).toContain('apply -k');
+    const held = box.secret();
+    expect(held.DATABASE_URL).toBe(VALUES.prod.DATABASE_URL);
+    expect(held.LOCKBOX_KMS_PREVIOUS_SECRET).toBe('the-old-key');
+
+    // The pod still runs with the old URL, so the admin command rejects the target.
+    const run = box.deploy('prod', { ...retire, STUB_EXEC_STATUS: '2' });
+    expect(run.status).not.toBe(0);
+    expect(run.calls).toContain(
+      'exec -i -n lockbox vault-api-live -- node dist/admin.js verify-keys-for-retirement',
+    );
+    const target = [VALUES.prod.DATABASE_URL, VALUES.prod.LOCKBOX_TRANSIT_ADDR, 'lockbox'];
+    expect(run.execStdin.trim()).toBe(createHash('sha256').update(target.join('\0')).digest('hex'));
+    expect(changedNothing(run.calls)).toBe(true);
+    expect(box.secret()).toEqual(held);
   });
 
   it('keeps the previous key when verify-keys fails on the running vault', () => {

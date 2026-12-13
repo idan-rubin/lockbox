@@ -527,7 +527,7 @@ describe('deploy.sh and secrets the cluster already holds', { timeout: 120_000 }
 
       // 32 are enough, and a newline at the end counts as the vault counts it.
       for (const enough of ['s'.repeat(32), `${short}\n`]) {
-        box.liveSecret({ LOCKBOX_SESSION_SECRET: enough });
+        box.liveSecret({ LOCKBOX_SESSION_SECRET: enough, REDIS_URL: VALUES[env].REDIS_URL });
         expect(box.deploy(env).status).toBe(0);
         expect(box.secret()).toMatchObject({ LOCKBOX_SESSION_SECRET: enough });
       }

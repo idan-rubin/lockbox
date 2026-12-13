@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { text } from 'node:stream/consumers';
 import { isAdminCommand, isAdminInvocation, runAdmin, USAGE } from './admin/commands.js';
 import { LoggingAuditStore } from './audit/store.js';
 import { createBackends } from './backends.js';
@@ -15,6 +17,9 @@ import { createVaultProvider } from './vault/factory.js';
 //   list-keys, revoke-key, set-tenant-status
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
+  // A distinct command makes older images fail closed. They ignore extra verify-keys flags.
+  const retiring = args.length === 1 && args[0] === 'verify-keys-for-retirement';
+  if (retiring) args[0] = 'verify-keys';
   const [command] = args;
   // Checked before anything is loaded: connecting to the database also migrates it.
   if (!isAdminCommand(command) || !isAdminInvocation(args)) {
@@ -26,6 +31,28 @@ async function main(): Promise<number> {
   if (!config.DATABASE_URL) {
     console.error(`${command} has no database to check: DATABASE_URL is not set`);
     return 2;
+  }
+  if (retiring) {
+    // Compare the exact settings that deploy.sh will write, before connecting or migrating.
+    // NUL separates environment values unambiguously. Only the digest travels over stdin.
+    const actual = createHash('sha256')
+      .update(
+        [
+          config.DATABASE_URL,
+          process.env.LOCKBOX_TRANSIT_ADDR,
+          config.LOCKBOX_TRANSIT_KEY_NAME,
+        ].join('\0'),
+      )
+      .digest('hex');
+    if (
+      config.LOCKBOX_VAULT_PROVIDER !== 'envelope' ||
+      config.LOCKBOX_KMS !== 'transit' ||
+      !config.LOCKBOX_TRANSIT_ADDR ||
+      actual !== (await text(process.stdin)).trim()
+    ) {
+      console.error('Key retirement requires the target database and Transit key in this pod');
+      return 2;
+    }
   }
   const backends = await createBackends(config);
   try {

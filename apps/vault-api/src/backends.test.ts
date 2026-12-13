@@ -161,13 +161,41 @@ describe('createBackends with a Redis that stops answering', () => {
   );
 
   it(
-    'drops a stalled connection and recovers on a new one',
+    'rejects writes during a reconnect without queuing them for recovery',
     async () => {
-      const { cvv } = await connect((command, connection) =>
-        connection === 1 ? null : answering(command, connection),
-      );
-      expect(await outcome(cvv.ping())).toBe(false);
-      expect(await outcome(cvv.ping())).toBe(true);
+      let writes = 0;
+      const { cvv, redis: client } = await connect((command, connection) => {
+        if (command[0]?.toLowerCase() === 'set') writes += 1;
+        return answering(command, connection);
+      });
+      const reconnecting = once(client!, 'reconnecting');
+      client!.disconnect(true);
+      await reconnecting;
+      const ready = once(client!, 'ready');
+      expect(await outcome(cvv.put('card', 'offline', 60, new Date()))).toBe('failed');
+      expect(await cvv.ping()).toBe(false);
+      await ready;
+      expect(await cvv.ping()).toBe(true);
+      expect(writes).toBe(0);
+    },
+    SLOW_TEST_MS,
+  );
+
+  it(
+    'drops a stalled connection and accepts fresh writes without replaying the timed-out write',
+    async () => {
+      const writes: number[] = [];
+      const { cvv, redis: client } = await connect((command, connection) => {
+        if (command[0]?.toLowerCase() === 'set') writes.push(connection);
+        return connection === 1 ? null : answering(command, connection);
+      });
+      // A socket error is expected before the next ready event.
+      const ready = new Promise<void>((resolve) => client!.once('ready', resolve));
+      expect(await outcome(cvv.put('card', 'stalled', 60, new Date()))).toBe('failed');
+      await ready;
+      expect(await cvv.ping()).toBe(true);
+      await cvv.put('card', 'fresh', 60, new Date());
+      expect(writes).toEqual([1, 2]);
     },
     SLOW_TEST_MS,
   );
