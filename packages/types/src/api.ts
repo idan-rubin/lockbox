@@ -1,14 +1,11 @@
 import { z } from 'zod';
 
 /**
- * Backend (server-to-server) contract for the lockbox vault API.
- *
- * These schemas are byte-compatible with the legacy third-party vault's `/api/v2/*`
- * surface, so existing server clients only need to repoint their base URL. The
- * snake_case field names on the reveal payload are load-bearing — do not rename.
+ * Public Lockbox API contract for /api/v1.
+ * Clients rely on the snake_case field names in the card reveal response.
  */
 
-/** Canonical header names (kept identical to the legacy contract). */
+/** Header names shared by the vault, server clients and wallet SDK. */
 export const LockboxHeaders = {
   /** Server secret key — authorizes mandate creation + reveal-token minting. */
   ApiKey: 'x-api-key',
@@ -41,7 +38,7 @@ export function freeText(max: number): z.ZodString {
 export const mandateMode = z.enum(['live', 'test', 'sandbox']);
 export type MandateMode = z.infer<typeof mandateMode>;
 
-// --- POST /api/v2/mandate/create ---
+// --- POST /api/v1/mandate/create ---
 export const createMandateRequestSchema = z.object({
   // Text fields keep a loose shape (length-capped) for byte-compat — escape them at the render
   // sink. merchant_link is the likely href sink, so it is pinned to an http(s) URL to block
@@ -72,7 +69,7 @@ export const createMandateResponseSchema = z.object({
 });
 export type CreateMandateResponse = z.infer<typeof createMandateResponseSchema>;
 
-// --- POST /api/v2/wallet/request_card_reveal_token ---
+// --- POST /api/v1/wallet/request_card_reveal_token ---
 export const requestRevealTokenRequestSchema = z.object({
   mandate_id: z.string().uuid(),
 });
@@ -84,7 +81,7 @@ export const requestRevealTokenResponseSchema = z.object({
 });
 export type RequestRevealTokenResponse = z.infer<typeof requestRevealTokenResponseSchema>;
 
-// --- GET /api/v2/wallet/reveal_card_details (Authorization: Bearer <reveal_token>) ---
+// --- GET /api/v1/wallet/reveal_card_details (Authorization: Bearer <reveal_token>) ---
 export const revealCardDetailsResponseSchema = z.object({
   card_number: z.string(),
   /** "MM/YY" */
@@ -99,7 +96,7 @@ export const revealCardDetailsResponseSchema = z.object({
 });
 export type RevealCardDetailsResponse = z.infer<typeof revealCardDetailsResponseSchema>;
 
-// --- GET /api/v2/wallet/payment-methods (server-minted session token, or secret key) ---
+// --- GET /api/v1/wallet/payment-methods (server-minted session token, or secret key) ---
 export const paymentMethodSchema = z.object({
   id: z.string(),
   lastFourDigits: z.string(),
@@ -116,7 +113,7 @@ export type PaymentMethod = z.infer<typeof paymentMethodSchema>;
 export const paymentMethodsResponseSchema = z.array(paymentMethodSchema);
 export type PaymentMethodsResponse = z.infer<typeof paymentMethodsResponseSchema>;
 
-// --- POST /api/v2/session ---
+// --- POST /api/v1/session ---
 export const createSessionResponseSchema = z.object({
   client_token: z.string(),
   expires_at: z.string(),

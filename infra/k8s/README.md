@@ -20,7 +20,7 @@ while read -r image; do docker pull "$image"; done < images.txt
 ```
 
 To load images offline, download `SHA256SUMS` and both `.tar.gz` files for your platform
-into an empty directory. This Linux example uses version 0.1.0 on AMD64. Set
+into an empty directory. This Linux example uses version 0.2.0 on AMD64. Set
 `arch=arm64` for ARM64.
 
 ```bash
@@ -28,17 +28,29 @@ into an empty directory. This Linux example uses version 0.1.0 on AMD64. Set
   set -e
   arch=amd64
   for service in vault-api hosted-fields; do
-    archive="lockbox-${service}-0.1.0-linux-${arch}.tar.gz"
+    archive="lockbox-${service}-0.2.0-linux-${arch}.tar.gz"
     awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check -
     docker load --input "$archive"
   done
 )
 ```
 
-Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.1.0-<arch>`.
-The registry also provides the version tag `:0.1.0` for both platforms.
+Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.2.0-<arch>`.
+The registry also provides the version tag `:0.2.0` for both platforms.
 Pin the digests in `images.txt` for production. Follow the [upgrade checklist](#before-the-first-deploy-over-a-vault-that-already-stores-cards)
 before changing a running vault.
+
+### Switch to the v1 API
+
+When upgrading from 0.1.x, replace `/api/v2/` with `/api/v1/` in backend calls, proxies,
+and smoke tests. Build your frontend with wallet SDK 0.2.0. Keep the vault base URL
+and `/api/iframe/` paths unchanged. The path change requires no data migration.
+
+Pause new checkouts and let in-flight requests finish. Deploy both images and all
+clients together. Old clients and new vaults (or the reverse) return 404 on public
+API calls. Reload open checkout pages, then verify session creation, saved-card
+listing and session revocation before resuming traffic. If you roll back, restore
+the matching clients and images together.
 
 ### Configure hosted fields
 
@@ -52,7 +64,7 @@ docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec \
   --cap-drop=ALL --security-opt=no-new-privileges -p 127.0.0.1:5173:8080 \
   -e VITE_VAULT_API_URL=https://api.lockbox.example \
   -e VITE_ALLOWED_ORIGINS=https://app.example \
-  ghcr.io/idan-rubin/lockbox/hosted-fields:0.1.0
+  ghcr.io/idan-rubin/lockbox/hosted-fields:0.2.0
 ```
 
 Use the image reference loaded from the archive if working offline. Set the vault's

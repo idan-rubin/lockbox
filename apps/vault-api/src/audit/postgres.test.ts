@@ -21,7 +21,7 @@ describe('PostgresAuditStore', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/reveal_card_details',
+      url: '/api/v1/wallet/reveal_card_details',
       headers: { authorization: 'Bearer not-a-real-token', 'x-user-id': USER_ID },
     });
     expect(res.statusCode).toBe(401);

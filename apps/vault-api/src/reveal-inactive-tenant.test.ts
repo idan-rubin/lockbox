@@ -178,7 +178,7 @@ describe('reveal for a tenant that is not active', () => {
     const used = await reveal(app, token);
     const otherUser = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/reveal_card_details',
+      url: '/api/v1/wallet/reveal_card_details',
       headers: { authorization: `Bearer ${second}`, 'x-user-id': 'user-2' },
     });
     clock.advanceSeconds(301);

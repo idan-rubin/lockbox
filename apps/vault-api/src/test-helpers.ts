@@ -109,7 +109,7 @@ export async function sessionHeaders(
 ): Promise<Record<string, string>> {
   const res = await app.inject({
     method: 'POST',
-    url: '/api/v2/session',
+    url: '/api/v1/session',
     headers: { ...skHeaders, 'x-user-id': userId },
   });
   if (res.statusCode !== 200) throw new Error(`session mint answered ${res.statusCode}`);
@@ -143,7 +143,7 @@ export function createMandate(
 ): Promise<LightMyRequestResponse> {
   return app.inject({
     method: 'POST',
-    url: '/api/v2/mandate/create',
+    url: '/api/v1/mandate/create',
     headers: skHeaders,
     payload: {
       product: 'Donation',
@@ -164,7 +164,7 @@ export function requestRevealToken(
 ): Promise<LightMyRequestResponse> {
   return app.inject({
     method: 'POST',
-    url: '/api/v2/wallet/request_card_reveal_token',
+    url: '/api/v1/wallet/request_card_reveal_token',
     headers: skHeaders,
     payload: { mandate_id: mandateId },
   });
@@ -177,7 +177,7 @@ export function reveal(
 ): Promise<LightMyRequestResponse> {
   return app.inject({
     method: 'GET',
-    url: '/api/v2/wallet/reveal_card_details',
+    url: '/api/v1/wallet/reveal_card_details',
     headers: { authorization: `Bearer ${token}`, 'x-user-id': USER_ID },
     remoteAddress,
   });

@@ -60,11 +60,11 @@ function sessionRecord(
   };
 }
 
-/** The four byte-compatible v2 endpoints plus session minting. */
-export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
+/** Public vault routes mounted under /api/v1. */
+export function publicV1Routes(deps: RouteDeps): FastifyPluginAsyncZod {
   return (app) => {
     app.post(
-      '/api/v2/mandate/create',
+      '/mandate/create',
       {
         config: { rateLimitAuth: 'server' },
         schema: {
@@ -85,7 +85,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
 
     // Server-only: the host backend mints a short-lived, user-bound token for its browser SDK.
     app.post(
-      '/api/v2/session',
+      '/session',
       {
         config: { rateLimitAuth: 'server' },
         schema: { response: { 200: createSessionResponseSchema } },
@@ -110,39 +110,32 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     );
 
     // Logout / revoke: deny-lists the presented session token's jti until it would expire.
-    app.post(
-      '/api/v2/session/revoke',
-      { schema: { response: { 200: okResponse } } },
-      async (req) => {
-        const now = deps.clock();
-        const token = headerString(req, LockboxHeaders.Session) ?? '';
-        const claims = deps.sessions.verifyForRevocation(token, now);
-        if (claims === 'unverified') {
-          throw Errors.unauthorized(
-            'Could not verify the session for revocation',
-            'invalid_session',
-          );
-        }
-        if (claims) {
-          await deps.revocations.revoke(claims.jti, claims.expiresAt, now);
-          const { tenantId, userId } = claims;
-          await recordBestEffort(
-            deps.audit,
-            sessionRecord(
-              'session_revoked',
-              { tenantId, userId, token },
-              `session:${claims.jti}`,
-              req,
-              now,
-            ),
-          );
-        }
-        return { status: 'ok' as const };
-      },
-    );
+    app.post('/session/revoke', { schema: { response: { 200: okResponse } } }, async (req) => {
+      const now = deps.clock();
+      const token = headerString(req, LockboxHeaders.Session) ?? '';
+      const claims = deps.sessions.verifyForRevocation(token, now);
+      if (claims === 'unverified') {
+        throw Errors.unauthorized('Could not verify the session for revocation', 'invalid_session');
+      }
+      if (claims) {
+        await deps.revocations.revoke(claims.jti, claims.expiresAt, now);
+        const { tenantId, userId } = claims;
+        await recordBestEffort(
+          deps.audit,
+          sessionRecord(
+            'session_revoked',
+            { tenantId, userId, token },
+            `session:${claims.jti}`,
+            req,
+            now,
+          ),
+        );
+      }
+      return { status: 'ok' as const };
+    });
 
     app.post(
-      '/api/v2/wallet/request_card_reveal_token',
+      '/wallet/request_card_reveal_token',
       {
         config: { ...revealRateLimit.config, rateLimitAuth: 'server' },
         schema: {
@@ -164,7 +157,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     // Authorized by the single-use bearer reveal token; x-user-id is a binding hint, not a
     // security boundary (the token itself is the credential — see SECURITY.md).
     app.get(
-      '/api/v2/wallet/reveal_card_details',
+      '/wallet/reveal_card_details',
       {
         config: {
           rateLimit: {
@@ -183,7 +176,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
     );
 
     app.get(
-      '/api/v2/wallet/payment-methods',
+      '/wallet/payment-methods',
       {
         config: { rateLimitAuth: 'browser' },
         schema: { response: { 200: paymentMethodsResponseSchema } },

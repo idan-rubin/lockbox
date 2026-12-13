@@ -14,7 +14,7 @@ const USER_ID = 'e2e-user';
 let tokenPromise: Promise<string> | null = null;
 function getClientToken(): Promise<string> {
   tokenPromise ??= (async () => {
-    const res = await fetch(`${API_URL}/api/v2/session`, {
+    const res = await fetch(`${API_URL}/api/v1/session`, {
       method: 'POST',
       headers: { 'x-api-key': SECRET_KEY, 'x-user-id': USER_ID },
     });

@@ -41,7 +41,7 @@ import { AppError, Errors } from './errors.js';
 import { buildLoggerOptions } from './logging.js';
 import { healthRoutes } from './routes/health.js';
 import { iframeRoutes } from './routes/iframe.js';
-import { publicV2Routes } from './routes/public-v2.js';
+import { publicV1Routes } from './routes/public-v1.js';
 import { VaultService } from './service.js';
 import { InMemoryStore } from './store/memory.js';
 import type { Store } from './store/types.js';
@@ -276,7 +276,7 @@ export async function buildApp(options: BuildAppOptions) {
   };
 
   await app.register(healthRoutes(vault, store, cvv, clock));
-  await app.register(publicV2Routes(routeDeps));
+  await app.register(publicV1Routes(routeDeps), { prefix: '/api/v1' });
   await app.register(iframeRoutes(routeDeps));
 
   await app.ready();

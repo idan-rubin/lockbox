@@ -131,7 +131,7 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 - **[code]** A session token carries the id of the secret that signed it and of the API key
   that minted it. The session stops working when that key is revoked or expires, or its
   tenant is suspended. A session can also be revoked before it expires
-  (`POST /api/v2/session/revoke`). If a replica cannot verify the token's signature,
+  (`POST /api/v1/session/revoke`). If a replica cannot verify the token's signature,
   logout returns `401` and revocation is unconfirmed. Retry against a replica with the
   current signing keys. `POST /api/iframe/cvv` accepts only a session token, not
   the secret key.

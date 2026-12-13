@@ -196,7 +196,7 @@ describe('a session token over HTTP', () => {
     const logout = (app: TestApp, token: string) =>
       app.inject({
         method: 'POST',
-        url: '/api/v2/session/revoke',
+        url: '/api/v1/session/revoke',
         headers: { 'x-lockbox-session': token },
       });
     try {
@@ -217,7 +217,7 @@ describe('a session token over HTTP', () => {
 
   it('carries only public identifiers and session claims in the signed payload', async () => {
     const { app, sessions, clock } = await buildTestApp();
-    const res = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
+    const res = await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders });
     const token = res.json<CreateSessionResponse>().client_token;
     const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
     expect(JSON.parse(payload)).toEqual({
@@ -250,7 +250,7 @@ describe('a session token over HTTP', () => {
     });
     expect(failureReasons(audit)).toEqual(['invalid_session']);
 
-    const minted = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
+    const minted = await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders });
     const token = minted.json<CreateSessionResponse>().client_token;
     expect(new SessionSigner(current).verify(token, clock.now())).not.toBeNull();
     expect(new SessionSigner(previous).verify(token, clock.now())).toBeNull();

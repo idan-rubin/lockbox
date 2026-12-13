@@ -43,7 +43,7 @@ describe('LockboxClient', () => {
     const list = await client.listPaymentMethods();
     expect(list).toHaveLength(1);
     expect(list[0]?.lastFourDigits).toBe('4242');
-    expect(lastUrl).toBe('https://vault.test/api/v2/wallet/payment-methods');
+    expect(lastUrl).toBe('https://vault.test/api/v1/wallet/payment-methods');
     expect(lastInit?.headers).toMatchObject({ 'x-lockbox-session': 'sess-token' });
   });
 

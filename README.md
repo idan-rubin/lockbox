@@ -74,17 +74,22 @@ Keep the card number, CVV, and reveal token out of agent prompts, tool results, 
 
 ## Integration
 
+Upgrading from 0.1.x? Lockbox 0.2.0 moves all six public endpoints from `/api/v2` to
+`/api/v1`. Update your backend and wallet SDK together with the vault. The old paths
+return 404. Request bodies, response fields and `/api/iframe` routes stay the same.
+See the [upgrade steps](infra/k8s/README.md#switch-to-the-v1-api).
+
 ### Connect your backend
 
-Use the [HTTP API](apps/vault-api/src/routes/public-v2.ts) from any backend language.
+Use the [HTTP API](apps/vault-api/src/routes/public-v1.ts) from any backend language.
 Each tenant needs a [server-side secret key](infra/k8s/README.md#commands-in-the-vault-pod).
 
 | Backend action          | Vault endpoint                                  |
 | ----------------------- | ----------------------------------------------- |
-| Start a browser session | `POST /api/v2/session`                          |
-| Create a mandate        | `POST /api/v2/mandate/create`                   |
-| Request a reveal token  | `POST /api/v2/wallet/request_card_reveal_token` |
-| Redeem the token        | `GET /api/v2/wallet/reveal_card_details`        |
+| Start a browser session | `POST /api/v1/session`                          |
+| Create a mandate        | `POST /api/v1/mandate/create`                   |
+| Request a reveal token  | `POST /api/v1/wallet/request_card_reveal_token` |
+| Redeem the token        | `GET /api/v1/wallet/reveal_card_details`        |
 
 Send the authenticated customer's ID in `x-user-id` on all four requests. The three
 POST requests take the tenant key in `x-api-key`. The GET request takes the reveal
@@ -97,7 +102,7 @@ The [wallet SDK](packages/wallet) builds from source with the repository. Instal
 `@idan-rubin/lockbox-wallet` separately requires access to [GitHub Packages](https://github.com/users/idan-rubin/packages/npm/package/lockbox-wallet).
 
 Implement `POST /checkout/session` in your application. Derive the user ID from the
-signed-in customer, call the vault's `POST /api/v2/session` on the server, and return
+signed-in customer, call the vault's `POST /api/v1/session` on the server, and return
 `{"client_token":"…"}` to the browser. Replace the example origins with your own.
 
 ```tsx
