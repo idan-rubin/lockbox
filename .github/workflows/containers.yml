@@ -4,10 +4,13 @@ on:
   pull_request:
     paths:
       - '.github/workflows/containers.yml'
-      - 'apps/*/Dockerfile'
-      - 'apps/hosted-fields/**'
-      - 'apps/*/package.json'
+      - '.dockerignore'
+      - 'apps/**'
+      - 'packages/**'
       - 'e2e/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - 'scripts/smoke-images.sh'
       - 'scripts/publish-images.sh'
   push:

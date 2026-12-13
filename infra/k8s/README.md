@@ -142,6 +142,12 @@ For the first release, verify both packages' visibility in GitHub Packages and
 test anonymous pulls before advertising public registry access. The `wallet-v*`
 tags run the separate wallet workflow.
 
+The workflow creates a draft before pushing the images. If publication stops,
+inspect the draft and both registry packages. Delete an incomplete draft and
+retry only after confirming that no image tags were pushed for that version.
+If any tags were pushed, keep the draft for investigation and use a new patch
+version for the next release.
+
 ## Local stack
 
 From a fresh clone, generate local keys once and keep the resulting `.env` while you

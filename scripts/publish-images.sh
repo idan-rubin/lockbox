@@ -33,12 +33,20 @@ if [[ "${1-}" == --verify ]]; then exit 0; fi
 [[ $# == 0 && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/tags/$tag" ]] ||
   fail "Only a push of tag $tag may publish."
 # A rerun must not replace a published version or follow a tag moved during the build.
-[[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]] ||
-  fail "Tag $tag no longer points to the tested commit."
+check_tag() {
+  [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]] ||
+    fail "Tag $tag no longer points to the tested commit."
+}
+check_tag
 existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
 if grep -Fxq "$tag" <<< "$existing"; then
   fail "A release or draft already exists for $tag."
 fi
+
+# Reserve the version before the first registry write. An interrupted push leaves
+# a draft that blocks retries from replacing the images with a fresh build.
+gh release create "$tag" --verify-tag --draft --title "Lockbox $tag" \
+  --notes "Waiting for both registry images and their digests." *.tar.gz *.cdx.json
 
 echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 trap 'docker logout ghcr.io >/dev/null' EXIT
@@ -76,5 +84,6 @@ $(cat images.txt)
 The React wallet SDK follows its own release cycle.
 EOF
 sha256sum images.txt >> SHA256SUMS
-gh release create "$tag" --verify-tag --title "Lockbox $tag" --notes-file notes.md \
-  *.tar.gz *.cdx.json images.txt SHA256SUMS
+gh release upload "$tag" images.txt SHA256SUMS
+check_tag
+gh release edit "$tag" --notes-file notes.md --draft=false
