@@ -3,7 +3,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { apiError, LockboxErrorCode, LockboxHeaders } from '@lockbox/types';
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyRequest, LogController } from 'fastify';
 import type { Redis } from 'ioredis';
 import {
   hasZodFastifySchemaValidationErrors,
@@ -26,7 +26,6 @@ import {
   authenticateSession,
   headerString,
   presentedBearerToken,
-  requireUserId,
 } from './auth/context.js';
 import { hashSecret } from './auth/keys.js';
 import {
@@ -105,12 +104,10 @@ async function rateLimitKey(
   }
 }
 
-/** The x-user-id the caller sent, when it is one the API would accept. */
-function presentedUserId(req: FastifyRequest): string | null {
-  try {
-    return requireUserId(req);
-  } catch {
-    return null;
+// Fastify's default 404 message includes the raw URL outside the request serializer.
+class RequestLogController extends LogController {
+  override routeNotFound(req: FastifyRequest): void {
+    if (!this.isLogDisabled(req)) req.log.info('route not found');
   }
 }
 
@@ -140,6 +137,7 @@ export async function buildApp(options: BuildAppOptions) {
 
   const app = Fastify({
     logger: buildLoggerOptions(config),
+    logController: new RequestLogController(),
     trustProxy: parseTrustProxy(config.LOCKBOX_TRUST_PROXY),
     bodyLimit: 65536,
   }).withTypeProvider<ZodTypeProvider>();
@@ -234,7 +232,7 @@ export async function buildApp(options: BuildAppOptions) {
     await recordBestEffort(audit, {
       tenantId: null,
       userId: null,
-      presentedUserId: presentedUserId(req),
+      presentedUserId: null,
       mandateId: null,
       cardId: null,
       event: 'auth_failed',

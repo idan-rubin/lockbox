@@ -9,7 +9,7 @@ import * as schema from '../db/schema.js';
 import { InMemoryStore } from './memory.js';
 import { PostgresStore } from './postgres.js';
 import { cardRecord } from './test-cards.js';
-import { insertTestRevealToken } from './test-tokens.js';
+import { insertTestRevealToken, saveTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord, Store } from './types.js';
 
 interface Harness {
@@ -64,6 +64,7 @@ function mandate(overrides: Partial<MandateRecord> = {}): MandateRecord {
 function revealToken(overrides: Partial<RevealTokenRecord> = {}): RevealTokenRecord {
   return {
     tokenHash: randomUUID(),
+    keyId: randomUUID(),
     tenantId: TENANT,
     userId: 'user-1',
     mandateId: randomUUID(),
@@ -177,7 +178,7 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     expect(await store.getMandate(TENANT, old.id)).not.toBeNull();
     expect(await store.purgeMandates(CUTOFF, 1)).toBe(1);
 
-    expect(await store.insertRevealToken(token)).toBe(false);
+    expect(await saveTestRevealToken(store, token)).toBe('mandate_not_found');
     expect(await store.getRevealToken(token.tokenHash)).toBeNull();
   });
 
@@ -188,7 +189,8 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     const named = mandate({ createdAt: daysAfterCutoff(-4) });
     const atCutoff = mandate({ createdAt: CUTOFF });
     for (const m of [old, oldest, named, atCutoff]) await store.insertMandate(m);
-    await store.insertRevealToken(
+    await saveTestRevealToken(
+      store,
       revealToken({ mandateId: named.id, expiresAt: daysAfterCutoff(1) }),
     );
     const stored = async (m: MandateRecord) => (await store.getMandate(TENANT, m.id)) !== null;

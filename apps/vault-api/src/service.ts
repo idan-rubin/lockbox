@@ -110,6 +110,7 @@ export class VaultService {
   async requestRevealToken(
     tenantId: string,
     userId: string,
+    keyId: string,
     mandateId: string,
     ctx: RequestContext = {},
   ): Promise<RequestRevealTokenResponse> {
@@ -134,20 +135,25 @@ export class VaultService {
     }
 
     const { token, tokenHash } = generateRevealToken();
-    const expiresAt = new Date(now.getTime() + this.deps.revealTokenTtlSeconds * 1000);
+    const createdAt = this.deps.clock();
+    const expiresAt = new Date(createdAt.getTime() + this.deps.revealTokenTtlSeconds * 1000);
     const record: RevealTokenRecord = {
       tokenHash,
+      keyId,
       tenantId,
       userId,
       mandateId,
       cardId: card.id,
       expiresAt,
       consumedAt: null,
-      createdAt: now,
+      createdAt,
     };
-    if (!(await this.deps.store.insertRevealToken(record))) {
-      throw Errors.mandateNotFound();
+    const result = await this.deps.store.insertRevealToken(record, this.deps.clock);
+    if (result === 'mandate_not_found') throw Errors.mandateNotFound();
+    if (result === 'tenant_not_active') {
+      throw Errors.forbidden('Tenant is not active', result);
     }
+    if (result !== 'inserted') throw Errors.unauthorized('Invalid API key', result);
     await this.note('reveal_token_minted', { tenantId, userId, mandateId, cardId: card.id }, ctx, {
       tokenHashPrefix: tokenHashPrefix(tokenHash),
     });
@@ -166,11 +172,13 @@ export class VaultService {
     // active again. The answer is the one a token that names nothing gets.
     const presented = await this.deps.store.getRevealToken(tokenHash);
     if (presented && (await this.deps.store.getTenantStatus(presented.tenantId)) !== 'active') {
-      await this.auditFailedReveal(presented, userId, tokenHash, 'tenant_not_active', now, ctx);
+      await this.auditFailedReveal(presented, tokenHash, 'tenant_not_active', now, ctx);
       throw Errors.revealTokenInvalid();
     }
     // Atomically consume the single-use token so concurrent reveals cannot both succeed.
-    const record = await this.deps.store.consumeRevealToken(tokenHash, userId, now);
+    const record = presented
+      ? await this.deps.store.consumeRevealToken(presented, userId, this.deps.clock)
+      : null;
     if (!record) {
       const existing = await this.deps.store.getRevealToken(tokenHash);
       const err =
@@ -179,7 +187,7 @@ export class VaultService {
           : existing.consumedAt
             ? Errors.revealTokenConsumed()
             : Errors.revealTokenExpired();
-      await this.auditFailedReveal(existing, userId, tokenHash, err.code, now, ctx);
+      await this.auditFailedReveal(existing, tokenHash, err.code, now, ctx);
       throw err;
     }
 
@@ -189,7 +197,7 @@ export class VaultService {
     let cvvRef: string;
     try {
       // Checked again: the tenant may have reached the cap since the token was minted.
-      await this.checkRevealCap(record, now, ctx, userId);
+      await this.checkRevealCap(record, now, ctx, record.userId);
       const mandate = await this.deps.store.getMandate(record.tenantId, record.mandateId);
       if (!mandate || mandate.userId !== record.userId) {
         throw Errors.revealTokenInvalid();
@@ -232,21 +240,21 @@ export class VaultService {
       };
       cvvRef = session.vaultRef;
     } catch (err) {
-      await this.auditFailedReveal(record, userId, tokenHash, reasonCode(err), now, ctx);
+      await this.auditFailedReveal(record, tokenHash, reasonCode(err), now, ctx);
       throw err;
     }
 
     // From here the card is decrypted. It is handed out only once the CVV is gone and the
     // reveal is on record; if either step fails the caller gets an error and no card.
     if (!(await this.deleteCvv(record.tenantId, record.cardId, cvvRef))) {
-      await this.auditFailedReveal(record, userId, tokenHash, 'cvv_delete_failed', now, ctx);
+      await this.auditFailedReveal(record, tokenHash, 'cvv_delete_failed', now, ctx);
       throw Errors.unavailable();
     }
     try {
       await this.deps.audit.record({
         tenantId: record.tenantId,
         userId: record.userId,
-        presentedUserId: userId,
+        presentedUserId: record.userId,
         actor: ctx.actor ?? null,
         mandateId: record.mandateId,
         cardId: record.cardId,
@@ -349,7 +357,6 @@ export class VaultService {
 
   private auditFailedReveal(
     record: RevealTokenRecord | null,
-    presentedUserId: string,
     tokenHash: string,
     reason: string,
     now: Date,
@@ -373,7 +380,7 @@ export class VaultService {
     return recordBestEffort(this.deps.audit, {
       tenantId: record?.tenantId ?? null,
       userId: record?.userId ?? null,
-      presentedUserId,
+      presentedUserId: null,
       actor: ctx.actor ?? null,
       mandateId: record?.mandateId ?? null,
       cardId: record?.cardId ?? null,

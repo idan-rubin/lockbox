@@ -155,6 +155,7 @@ export function publicV2Routes(deps: RouteDeps): FastifyPluginAsyncZod {
         return deps.service.requestRevealToken(
           auth.tenantId,
           auth.userId,
+          auth.keyId,
           req.body.mandate_id,
           requestContext(req, auth),
         );

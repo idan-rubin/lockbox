@@ -332,6 +332,7 @@ describe('admin changes in PostgreSQL', () => {
     const tokenHash = randomUUID();
     await insertTestRevealToken(store, {
       tokenHash,
+      keyId: issued.keyId,
       tenantId,
       userId: 'user',
       cardId: randomUUID(),

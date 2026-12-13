@@ -42,7 +42,7 @@ async function mintSession(app: TestApp): Promise<string> {
 }
 
 describe('audit trail: failed reveals', () => {
-  it('records a reveal with an unknown token without a tenant and keeps the presented user', async () => {
+  it('records an unknown token without a tenant or a caller-supplied user', async () => {
     const audit = new InMemoryAuditStore();
     const { app } = await buildTestApp(makeClock(), audit);
     expect((await reveal(app, 'not-a-real-token')).statusCode).toBe(401);
@@ -54,7 +54,7 @@ describe('audit trail: failed reveals', () => {
       reason: 'reveal_token_invalid',
       tenantId: null,
       userId: null,
-      presentedUserId: USER_ID,
+      presentedUserId: null,
       mandateId: null,
       cardId: null,
       tokenHashPrefix: tokenHashPrefix(hashSecret('not-a-real-token')),
@@ -62,7 +62,7 @@ describe('audit trail: failed reveals', () => {
     await app.close();
   });
 
-  it('records the bound user and the presented user when another user presents a token', async () => {
+  it('records only the bound user when another user presents a token', async () => {
     const audit = new InMemoryAuditStore();
     const { app, mandateId, cardId } = await setupRevealableCard(makeClock(), audit);
     const token = await mintRevealToken(app, mandateId);
@@ -79,7 +79,7 @@ describe('audit trail: failed reveals', () => {
         reason: 'reveal_token_invalid',
         tenantId: TENANT_ID,
         userId: USER_ID,
-        presentedUserId: 'someone-else',
+        presentedUserId: null,
         mandateId,
         cardId,
       }),
@@ -139,7 +139,7 @@ describe('audit trail: a successful reveal fails closed', () => {
         reason: 'cvv_delete_failed',
         tenantId: TENANT_ID,
         userId: USER_ID,
-        presentedUserId: USER_ID,
+        presentedUserId: null,
         mandateId,
         cardId,
       }),
@@ -345,7 +345,7 @@ describe('audit trail: authentication failures', () => {
     mode: 'test',
   };
 
-  it('records each failure with its reason and what the caller presented', async () => {
+  it('records each failure with its reason and no unverified user ID', async () => {
     const audit = new InMemoryAuditStore();
     const { app, sessions, clock } = await buildTestApp(makeClock(), audit);
     const mandateUrl = '/api/v2/mandate/create';
@@ -398,22 +398,23 @@ describe('audit trail: authentication failures', () => {
     ];
     expect(attempts.map((res) => res.statusCode)).toEqual(attempts.map(() => 401));
 
-    const failure = { event: 'auth_failed', outcome: 'failure', tenantId: null, userId: null };
+    const failure = {
+      event: 'auth_failed',
+      outcome: 'failure',
+      tenantId: null,
+      userId: null,
+      presentedUserId: null,
+    };
     const prefix = (token: string) => tokenHashPrefix(hashSecret(token));
     expect(audit.events).toEqual([
       expect.objectContaining({
         ...failure,
         reason: 'missing_credentials',
-        presentedUserId: null,
         tokenHashPrefix: null,
       }),
-      expect.objectContaining({
-        ...failure,
-        reason: 'missing_credentials',
-        presentedUserId: USER_ID,
-      }),
-      expect.objectContaining({ ...failure, reason: 'invalid_api_key', presentedUserId: USER_ID }),
-      expect.objectContaining({ ...failure, reason: 'invalid_user_id', presentedUserId: null }),
+      expect.objectContaining({ ...failure, reason: 'missing_credentials' }),
+      expect.objectContaining({ ...failure, reason: 'invalid_api_key' }),
+      expect.objectContaining({ ...failure, reason: 'invalid_user_id' }),
       expect.objectContaining({ ...failure, reason: 'missing_credentials', tokenHashPrefix: null }),
       expect.objectContaining({
         ...failure,
@@ -428,13 +429,11 @@ describe('audit trail: authentication failures', () => {
       expect.objectContaining({
         ...failure,
         reason: 'missing_credentials',
-        presentedUserId: null,
         tokenHashPrefix: prefix('some-reveal-token'),
       }),
       expect.objectContaining({
         ...failure,
         reason: 'missing_credentials',
-        presentedUserId: USER_ID,
         tokenHashPrefix: null,
       }),
     ]);

@@ -139,7 +139,7 @@ describe('audit rows for callers without accepted credentials', () => {
       expect.objectContaining({
         tenantId: TENANT_ID,
         userId: USER_ID,
-        presentedUserId: 'user-2',
+        presentedUserId: null,
         reason: 'reveal_token_invalid',
       }),
       expect.objectContaining({

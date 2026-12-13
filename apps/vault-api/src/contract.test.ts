@@ -91,7 +91,7 @@ describe('vault-api contract', () => {
     const save = store.insertRevealToken.bind(store);
     const insert = vi.spyOn(store, 'insertRevealToken').mockImplementationOnce(async (token) => {
       await store.purgeMandates(new Date(clock.now().getTime() + 1), 1);
-      return save(token);
+      return save(token, clock.now);
     });
 
     const response = await requestRevealToken(app, mandateId);
