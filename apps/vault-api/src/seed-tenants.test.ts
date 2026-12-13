@@ -14,6 +14,7 @@ import {
 } from './backends.js';
 import type { Database } from './db/client.js';
 import * as schema from './db/schema.js';
+import { parseSeed } from './seed-input.js';
 import { InMemoryStore } from './store/memory.js';
 import { PostgresStore } from './store/postgres.js';
 import type { ApiKeyRecord, Store } from './store/types.js';
@@ -55,6 +56,19 @@ describe.each(impls)('seeding tenants: %s', (_name, make) => {
   let store: Store;
   beforeAll(async () => {
     store = await make();
+  });
+
+  it('recognizes the same tenant when an uppercase UUID is seeded again', async () => {
+    const tenantId = 'ABCDEFAB-1234-4000-ABCD-123456ABCDEF';
+    const source = JSON.stringify([{ ...newSeed(), tenantId }]);
+    const first = await ensureSeedTenants(store, parseSeed(source));
+    const again = await ensureSeedTenants(store, parseSeed(source));
+    expect(first[0]?.tenantId).toBe(tenantId.toLowerCase());
+    expect(first[0]?.keys.map((key) => key.created)).toEqual([true, true]);
+    expect(again.map(isSeeded)).toEqual([true]);
+    expect(again[0]?.keys.map((key) => key.created)).toEqual([false, false]);
+    expect(seedNotes(again)).toEqual([]);
+    expect(await store.listApiKeys(tenantId.toLowerCase())).toHaveLength(2);
   });
 
   it('stores both keys by hash and leaves the tenant with an active row named by its id', async () => {

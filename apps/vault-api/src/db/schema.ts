@@ -107,7 +107,9 @@ export const revealTokens = pgTable(
     tokenHash: text('token_hash').primaryKey(),
     tenantId: uuid('tenant_id').notNull(),
     userId: text('user_id').notNull(),
-    mandateId: uuid('mandate_id').notNull(),
+    mandateId: uuid('mandate_id')
+      .notNull()
+      .references(() => mandates.id),
     cardId: uuid('card_id').notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
@@ -120,6 +122,15 @@ export const revealTokens = pgTable(
     index('reveal_tokens_card_idx').on(t.cardId),
   ],
 );
+
+// Written in the same transaction as the admin change. Delivery uses id as the audit row id.
+export const pendingAdminAudits = pgTable('pending_admin_audits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  event: text('event').$type<'api_key_revoked' | 'tenant_status_changed'>().notNull(),
+  reason: text('reason').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+});
 
 // Audit trail (PCI-DSS Req 10). Rows are only ever inserted, and removed by the retention
 // purge once they are older than the audit retention period. Never carries PAN/CVV/token.

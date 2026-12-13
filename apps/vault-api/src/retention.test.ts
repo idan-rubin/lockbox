@@ -5,6 +5,7 @@ import { type AuditRecord, InMemoryAuditStore } from './audit/store.js';
 import { purgeExpired, schedulePurge } from './retention.js';
 import { InMemoryStore } from './store/memory.js';
 import { cardRecord } from './store/test-cards.js';
+import { insertTestRevealToken } from './store/test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './store/types.js';
 
 const TENANT = 'tenant-a';
@@ -105,8 +106,8 @@ describe('purgeExpired', () => {
     const oldCard = deletedCard(daysAgo(91));
     const oldMandate = mandate({ cardId: oldCard.id });
     const oldToken = revealToken({ mandateId: oldMandate.id, cardId: oldCard.id });
-    const recentToken = revealToken({ expiresAt: daysAgo(89) });
     const recentMandate = mandate({ createdAt: daysAgo(89) });
+    const recentToken = revealToken({ mandateId: recentMandate.id, expiresAt: daysAgo(89) });
     const recentCard = deletedCard(daysAgo(89));
     const activeCard = cardRecord({
       tenantId: TENANT,
@@ -116,7 +117,7 @@ describe('purgeExpired', () => {
     });
     for (const card of [oldCard, recentCard, activeCard]) await store.insertCard(card);
     for (const m of [oldMandate, recentMandate]) await store.insertMandate(m);
-    for (const token of [oldToken, revealToken(), recentToken])
+    for (const token of [oldToken, revealToken({ mandateId: oldMandate.id }), recentToken])
       await store.insertRevealToken(token);
     for (const days of [500, 401, 399]) await audit.record(auditRow(daysAgo(days)));
 
@@ -134,7 +135,7 @@ describe('purgeExpired', () => {
 
   it('records the purge as one audit row that holds nothing but the counts', async () => {
     const { store, audit, deps, lines } = setup();
-    await store.insertRevealToken(revealToken());
+    await insertTestRevealToken(store, revealToken());
 
     await purgeExpired(deps, NOW, PERIODS);
 
@@ -142,7 +143,7 @@ describe('purgeExpired', () => {
       {
         ...PURGE_ROW,
         outcome: 'success',
-        reason: 'tokens=1,mandates=0,cards=0,audit=0',
+        reason: 'tokens=1,mandates=1,cards=0,audit=0',
         tokenHashPrefix: null,
         requesterIp: null,
         requestId: null,
@@ -153,7 +154,7 @@ describe('purgeExpired', () => {
         level: 30,
         msg: 'data_purged',
         tokens: 1,
-        mandates: 0,
+        mandates: 1,
         cards: 0,
         audit: 0,
       }),
@@ -175,7 +176,11 @@ describe('purgeExpired', () => {
 
   it('deletes in batches until a batch comes back short', async () => {
     const { store, deps } = setup();
-    for (let i = 0; i < 5; i += 1) await store.insertRevealToken(revealToken());
+    const old = mandate();
+    await store.insertMandate(old);
+    for (let i = 0; i < 5; i += 1) {
+      await store.insertRevealToken(revealToken({ mandateId: old.id }));
+    }
     const purgeTokens = vi.spyOn(store, 'purgeRevealTokens');
     const purgeMandates = vi.spyOn(store, 'purgeMandates');
 
@@ -192,7 +197,7 @@ describe('purgeExpired', () => {
 
   it('records what it had deleted when a later step fails, and reports the failure', async () => {
     const { store, audit, deps, lines } = setup();
-    await store.insertRevealToken(revealToken());
+    await insertTestRevealToken(store, revealToken());
     const failure = new Error('store unavailable');
     vi.spyOn(store, 'purgeMandates').mockRejectedValue(failure);
 

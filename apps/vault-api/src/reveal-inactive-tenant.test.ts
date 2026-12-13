@@ -18,6 +18,7 @@ import { cvvKey, InMemoryCvvStore } from './cvv/store.js';
 import type { Database } from './db/client.js';
 import * as schema from './db/schema.js';
 import { PostgresStore } from './store/postgres.js';
+import { insertTestRevealToken } from './store/test-tokens.js';
 import {
   createMandate,
   makeClock,
@@ -201,7 +202,7 @@ describe('reveal for a tenant that is not active', () => {
     const token = 'token-of-a-tenant-without-a-row';
     const tokenHash = hashRevealToken(token);
     const now = clock.now();
-    await store.insertRevealToken({
+    await insertTestRevealToken(store, {
       tokenHash,
       tenantId,
       userId: USER_ID,

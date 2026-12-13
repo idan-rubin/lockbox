@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { freeText } from '@lockbox/types';
 import { z } from 'zod';
+import { flushAdminAudits, recordAdminEvent } from '../audit/admin.js';
 import type { AuditEvent, AuditStore } from '../audit/store.js';
 import { isAddressRange } from '../auth/address-ranges.js';
 import { hashSecret } from '../auth/keys.js';
@@ -46,7 +47,6 @@ export type KeyCommandInput =
   | { command: 'revoke-key'; keyId: string }
   | { command: 'set-tenant-status'; tenantId: string; status: TenantStatus };
 
-const ACTOR = 'admin-cli';
 const HOUR_MS = 3_600_000;
 const DEFAULT_OVERLAP_HOURS = 24;
 // A year. Longer than that is a second key, not an overlap.
@@ -177,17 +177,7 @@ async function record(
   tenantId: string,
   reason: string,
 ): Promise<void> {
-  await audit.record({
-    tenantId,
-    userId: null,
-    actor: ACTOR,
-    mandateId: null,
-    cardId: null,
-    event,
-    outcome: 'success',
-    reason,
-    at: now(),
-  });
+  await recordAdminEvent(audit, event, tenantId, reason, now());
 }
 
 /** Writes the audit row of a change. False when it could not be written. */
@@ -401,18 +391,17 @@ async function revokeKey(
   const { store, now, out, err } = deps;
   const { command, keyId } = input;
   const at = now();
-  const changed = await store.revokeApiKey(keyId, at);
+  const changed = await store.applyAdminChange({ event: 'api_key_revoked', keyId }, at);
   const key = await store.findApiKeyById(keyId);
   if (key === null || key.revokedAt === null) {
     err(`${command}: no key with id ${keyId}`);
     return 1;
   }
   const { tenantId } = key;
-  const audited = !changed || (await recorded(deps, 'api_key_revoked', tenantId, `key=${keyId}`));
   // A reveal token does not name the key that asked for it, so every open one of the tenant
   // ends, on a rerun as well.
   const revealTokensEnded = await store.expireRevealTokens(tenantId, at);
-  if (!audited) {
+  if (!(await flushAdminAudits(deps, tenantId))) {
     err(`${command}: key ${keyId} is revoked, but the audit record could not be written`);
     return 1;
   }
@@ -436,14 +425,16 @@ async function setTenantStatus(
 ): Promise<number> {
   const { store, out, err } = deps;
   const { command, tenantId, status: wanted } = input;
-  const before = await store.getTenantStatus(tenantId);
-  const changed = before !== wanted;
+  const changed = await store.applyAdminChange(
+    { event: 'tenant_status_changed', tenantId, status: wanted },
+    deps.now(),
+  );
   // A tenant without a row has no status to change, and the store gives it none.
-  if (changed && !(await store.setTenantStatus(tenantId, wanted))) {
+  if (!changed && (await store.getTenantStatus(tenantId)) === null) {
     err(`${command}: no tenant with id ${tenantId}`);
     return 1;
   }
-  if (changed && !(await recorded(deps, 'tenant_status_changed', tenantId, `status=${wanted}`))) {
+  if (!(await flushAdminAudits(deps, tenantId))) {
     err(`${command}: tenant ${tenantId} is ${wanted}, but the audit record could not be written`);
     return 1;
   }

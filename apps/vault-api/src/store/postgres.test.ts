@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { PostgresStore } from './postgres.js';
+import { insertTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './types.js';
 
 let store: PostgresStore;
@@ -164,7 +165,15 @@ describe('PostgresStore', () => {
       consumedAt: null,
       createdAt: new Date(),
     };
-    await store.insertRevealToken(token);
+    await insertTestRevealToken(store, token);
+    // A token that wins the race protects its mandate even from a stale delete query.
+    await expect(
+      db.delete(schema.mandates).where(eq(schema.mandates.id, token.mandateId)),
+    ).rejects.toMatchObject({ cause: { code: '23503' } });
+    // An unrelated insert error must not be mistaken for a mandate that disappeared.
+    await expect(store.insertRevealToken(token)).rejects.toMatchObject({
+      cause: { code: '23505' },
+    });
     expect((await store.getRevealToken('tok-1'))?.consumedAt).toBeNull();
     expect(await store.consumeRevealToken('tok-1', 'user-1', new Date())).not.toBeNull();
     // Single-use: a second consume returns null.

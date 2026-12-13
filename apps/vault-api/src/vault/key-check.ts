@@ -32,7 +32,7 @@ function codeOf(err: unknown): string | null {
  * service or its address: the key service client's own fixed text, else an error code, else
  * the kind of error.
  */
-function failureReason(err: unknown): string {
+export function keyFailureReason(err: unknown): string {
   if (err instanceof TransitError) return err.message;
   // The HTTP client reports a request it could not make as `fetch failed` and keeps the
   // code of what went wrong in the cause.
@@ -74,7 +74,7 @@ export async function assertCardKeysConfigured(
       'This vault cannot wrap and unwrap a data key with its current key. ' +
         'Check the key service settings: LOCKBOX_KMS, and for Transit LOCKBOX_TRANSIT_ADDR, ' +
         'LOCKBOX_TRANSIT_KEY_NAME and LOCKBOX_TRANSIT_AUTH with either LOCKBOX_TRANSIT_TOKEN ' +
-        `or LOCKBOX_TRANSIT_K8S_ROLE. Reason: ${failureReason(cause)}`,
+        `or LOCKBOX_TRANSIT_K8S_ROLE. Reason: ${keyFailureReason(cause)}`,
       { cause },
     );
   }

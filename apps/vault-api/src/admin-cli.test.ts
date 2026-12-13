@@ -40,6 +40,17 @@ describe('admin entry point', { timeout: 30_000 }, () => {
     expect(await admin(['verify-key'], {})).toEqual({ code: 2, stdout: '', stderr: USAGE });
   });
 
+  it('rejects unsupported maintenance arguments before connecting or migrating', async () => {
+    for (const args of [
+      ['purge', '--dry-run'],
+      ['rewrap-keys', '--tenant', TENANT],
+      ['verify-keys', 'extra'],
+      ['verify-keys-for-retirement', '--dry-run'],
+    ]) {
+      expect(await admin(args, {})).toEqual({ code: 2, stdout: '', stderr: USAGE });
+    }
+  });
+
   it('refuses to check the empty store it would have without a database', async () => {
     for (const command of ['verify-keys', 'rewrap-keys', 'purge']) {
       expect(await admin([command])).toEqual({

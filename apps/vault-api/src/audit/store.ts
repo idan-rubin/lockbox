@@ -45,7 +45,8 @@ export interface AuditRecord {
 }
 
 export interface AuditStore {
-  record(record: AuditRecord): Promise<void>;
+  /** A retry with the same delivery id must not insert a second row. */
+  record(record: AuditRecord, deliveryId?: string): Promise<void>;
   /** How many rows of `event` the tenant has at or after `since`. */
   countSince(tenantId: string, event: AuditEvent, since: Date): Promise<number>;
   /** Retention only: deletes at most `limit` rows older than `cutoff`, the oldest first. */
@@ -63,8 +64,13 @@ export function recordBestEffort(audit: AuditStore, record: AuditRecord): Promis
 
 export class InMemoryAuditStore implements AuditStore {
   readonly events: AuditRecord[] = [];
+  private readonly delivered = new Set<string>();
 
-  record(record: AuditRecord): Promise<void> {
+  record(record: AuditRecord, deliveryId?: string): Promise<void> {
+    if (deliveryId) {
+      if (this.delivered.has(deliveryId)) return Promise.resolve();
+      this.delivered.add(deliveryId);
+    }
     this.events.push({ ...record });
     return Promise.resolve();
   }
@@ -99,7 +105,7 @@ export class LoggingAuditStore implements AuditStore {
     private readonly logger: FastifyBaseLogger,
   ) {}
 
-  async record(record: AuditRecord): Promise<void> {
+  async record(record: AuditRecord, deliveryId?: string): Promise<void> {
     this.logger.info(
       {
         audit: true,
@@ -119,7 +125,7 @@ export class LoggingAuditStore implements AuditStore {
       'audit_event',
     );
     try {
-      await this.inner.record(record);
+      await this.inner.record(record, deliveryId);
     } catch (err) {
       this.failures += 1;
       // A query error's message holds the statement and its values, so only its kind is logged.

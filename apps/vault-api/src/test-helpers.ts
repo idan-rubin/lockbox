@@ -201,8 +201,8 @@ export class FailingAuditStore extends InMemoryAuditStore {
     super();
   }
 
-  override record(record: AuditRecord): Promise<void> {
+  override record(record: AuditRecord, deliveryId?: string): Promise<void> {
     if (this.refuses(record.event)) return Promise.reject(new Error('audit store unavailable'));
-    return super.record(record);
+    return super.record(record, deliveryId);
   }
 }

@@ -145,7 +145,9 @@ export class VaultService {
       consumedAt: null,
       createdAt: now,
     };
-    await this.deps.store.insertRevealToken(record);
+    if (!(await this.deps.store.insertRevealToken(record))) {
+      throw Errors.mandateNotFound();
+    }
     await this.note('reveal_token_minted', { tenantId, userId, mandateId, cardId: card.id }, ctx, {
       tokenHashPrefix: tokenHashPrefix(tokenHash),
     });

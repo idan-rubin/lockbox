@@ -1,7 +1,9 @@
 import type { AuditStore } from '../audit/store.js';
+import { databaseErrorCode, isConnectionError, isQueryError } from '../errors.js';
 import { purgeExpired, type RetentionPeriods } from '../retention.js';
 import type { CardVaultRef, Store } from '../store/types.js';
 import { panAad } from '../vault/aad.js';
+import { keyFailureReason } from '../vault/key-check.js';
 import {
   isRewrappable,
   type RewrappableVault,
@@ -12,6 +14,7 @@ import {
   isKeyCommand,
   KEY_COMMAND_USAGE,
   type KeyCommand,
+  type KeyCommandInput,
   parseKeyCommand,
   runKeyCommand,
 } from './keys.js';
@@ -39,7 +42,6 @@ export type AdminCommand = MaintenanceCommand | KeyCommand;
 const PAGE_SIZE = 200;
 // Each failure can take a key-service deadline, so a service that is down must end the run.
 const MAX_FAILURES_IN_A_ROW = 10;
-const MAX_REASON_LENGTH = 200;
 export const USAGE = [
   'usage: node dist/admin.js <command>',
   ...['verify-keys', 'rewrap-keys', 'purge', ...KEY_COMMAND_USAGE].map((line) => `  ${line}`),
@@ -53,13 +55,20 @@ export function isAdminCommand(command: string | undefined): command is AdminCom
   return isMaintenanceCommand(command) || isKeyCommand(command);
 }
 
+function parseAdminInvocation(
+  args: readonly string[],
+): MaintenanceCommand | KeyCommandInput | null {
+  const [command] = args;
+  if (isKeyCommand(command)) return parseKeyCommand(args);
+  return args.length === 1 && isMaintenanceCommand(command) ? command : null;
+}
+
 /**
  * True when the command exists and takes the arguments that follow it. The entry point asks
  * this before it loads anything, so a mistyped command line never reaches the database.
  */
 export function isAdminInvocation(args: readonly string[]): boolean {
-  const [command] = args;
-  return isKeyCommand(command) ? parseKeyCommand(args) !== null : isMaintenanceCommand(command);
+  return parseAdminInvocation(args) !== null;
 }
 
 async function* storedCards(store: Store): AsyncGenerator<CardVaultRef> {
@@ -96,9 +105,13 @@ function unknownKeyReason(key: WrappingKey): string {
 function failureReason(err: unknown): string {
   // A JSON syntax error quotes the text it failed on, which here is stored or key data.
   if (err instanceof SyntaxError) return 'invalid JSON';
-  const message = err instanceof Error ? err.message : '';
-  const line = message.replace(/[\s\p{Cc}]+/gu, ' ').trim();
-  return line.slice(0, MAX_REASON_LENGTH) || 'unknown failure';
+  // A failed swap can include both references in the database error's query parameters.
+  const kind = isQueryError(err) ? 'database' : isConnectionError(err) ? 'connection' : null;
+  if (kind) {
+    const code = databaseErrorCode(err);
+    return code ? `${kind} error ${code}` : `${kind} error`;
+  }
+  return keyFailureReason(err);
 }
 
 function stopLine(command: AdminCommand, action: string): string {
@@ -202,19 +215,12 @@ async function purge({ store, audit, now, retention, out }: AdminDeps): Promise<
 
 /** Runs one operator command and returns its exit code. */
 export function runAdmin(args: readonly string[], deps: AdminDeps): Promise<number> {
-  const [command] = args;
-  if (!isAdminCommand(command)) {
+  const command = parseAdminInvocation(args);
+  if (command === null) {
     deps.err(USAGE);
     return Promise.resolve(2);
   }
-  if (isKeyCommand(command)) {
-    const input = parseKeyCommand(args);
-    if (input === null) {
-      deps.err(USAGE);
-      return Promise.resolve(2);
-    }
-    return runKeyCommand(input, deps);
-  }
+  if (typeof command !== 'string') return runKeyCommand(command, deps);
   if (command === 'purge') return purge(deps);
   const { vault } = deps;
   if (!isRewrappable(vault)) {

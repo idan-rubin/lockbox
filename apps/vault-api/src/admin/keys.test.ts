@@ -3,8 +3,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
+import { PostgresAuditStore } from '../audit/postgres.js';
 import { type AuditStore, InMemoryAuditStore } from '../audit/store.js';
 import { hashSecret } from '../auth/keys.js';
 import { LocalKms } from '../crypto/kms.js';
@@ -265,7 +266,7 @@ describe('issue-key', () => {
   });
 });
 
-describe('issue-key and the tenant row', () => {
+describe('admin changes in PostgreSQL', () => {
   const db = drizzle(new PGlite(), { schema });
   const store = new PostgresStore(db as unknown as Database);
   const nameOf = async (tenant: string) =>
@@ -273,6 +274,71 @@ describe('issue-key and the tenant row', () => {
 
   beforeAll(async () => {
     await migrate(db, { migrationsFolder: 'drizzle' });
+  });
+
+  it('recovers pending events after restart, including an interrupted acknowledgement', async () => {
+    const tenant = randomUUID();
+    const clock = makeClock();
+    const issued = await harness({ store, clock }).report<Issued>('issue-key', '--tenant', tenant);
+    const suspend = ['set-tenant-status', '--tenant', tenant, '--status', 'suspended'];
+    const revoke = ['revoke-key', '--key-id', issued.keyId];
+    const failed = harness({ store, clock, audit: new FailingAuditStore() });
+    const suspendedAt = clock.now();
+    expect((await failed.run(...suspend)).code).toBe(1);
+    clock.advanceMinutes(1);
+    const revokedAt = clock.now();
+    expect((await failed.run(...revoke)).code).toBe(1);
+    expect(await store.getTenantStatus(tenant)).toBe('suspended');
+    expect((await store.findApiKeyById(issued.keyId))?.revokedAt).toEqual(revokedAt);
+    expect(await store.pendingAdminAudits(tenant)).toHaveLength(2);
+
+    // A new CLI process runs against the same database. Its first receipt gets lost.
+    clock.advanceMinutes(5);
+    const resumed = new PostgresStore(db as unknown as Database);
+    const audit = new PostgresAuditStore(db as unknown as Database);
+    const { run } = harness({ store: resumed, audit, clock });
+    vi.spyOn(resumed, 'acknowledgeAdminAudit').mockRejectedValueOnce(new Error('interrupted'));
+    expect((await run(...suspend)).code).toBe(1);
+    expect(await resumed.pendingAdminAudits(tenant)).toHaveLength(2);
+    expect((await run(...revoke)).code).toBe(0);
+    expect((await run(...suspend)).code).toBe(0);
+    expect(await resumed.pendingAdminAudits(tenant)).toEqual([]);
+    const rows = await db
+      .select()
+      .from(schema.revealEvents)
+      .where(eq(schema.revealEvents.tenantId, tenant))
+      .orderBy(schema.revealEvents.createdAt);
+    expect(rows).toMatchObject([
+      {
+        actor: 'admin-cli',
+        event: 'tenant_status_changed',
+        reason: 'status=suspended',
+        createdAt: suspendedAt,
+      },
+      {
+        actor: 'admin-cli',
+        event: 'api_key_revoked',
+        reason: `key=${issued.keyId}`,
+        createdAt: revokedAt,
+      },
+    ]);
+  });
+
+  it('records a single event for concurrent requests for the same change', async () => {
+    const tenantId = randomUUID();
+    await store.ensureTenant(tenantId, tenantId);
+    const change = { event: 'tenant_status_changed', tenantId, status: 'suspended' } as const;
+    const results = await Promise.all([
+      store.applyAdminChange(change, new Date()),
+      store.applyAdminChange(change, new Date()),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.pendingAdminAudits(tenantId)).toHaveLength(1);
+    const { run } = harness({ store });
+    expect(
+      (await run('set-tenant-status', '--tenant', tenantId, '--status', 'suspended')).code,
+    ).toBe(0);
+    expect(await store.pendingAdminAudits(tenantId)).toEqual([]);
   });
 
   it('names a new tenant with --name, and by its id without one', async () => {
@@ -697,6 +763,12 @@ describe('revoke-key', () => {
       ],
     });
     expect((await store.findApiKeyById(issued.keyId))?.revokedAt).toEqual(clock.now());
+    const revokedAt = clock.now();
+    clock.advanceMinutes(1);
+    const retry = harness({ store, clock });
+    expect((await retry.run('revoke-key', '--key-id', issued.keyId)).code).toBe(0);
+    expect((await retry.run('revoke-key', '--key-id', issued.keyId)).code).toBe(0);
+    expect(recorded(retry.audit)).toMatchObject([{ event: 'api_key_revoked', at: revokedAt }]);
   });
 });
 
@@ -790,5 +862,12 @@ describe('set-tenant-status', () => {
       ],
     });
     expect(await store.getTenantStatus(tenant)).toBe('suspended');
+    const retry = harness({ store });
+    expect(
+      (await retry.run('set-tenant-status', '--tenant', tenant, '--status', 'suspended')).code,
+    ).toBe(0);
+    expect(recorded(retry.audit)).toMatchObject([
+      { event: 'tenant_status_changed', reason: 'status=suspended' },
+    ]);
   });
 });

@@ -9,6 +9,7 @@ import * as schema from '../db/schema.js';
 import { InMemoryStore } from './memory.js';
 import { PostgresStore } from './postgres.js';
 import { cardRecord } from './test-cards.js';
+import { insertTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord, Store } from './types.js';
 
 interface Harness {
@@ -149,7 +150,7 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     const [oldest, youngest, middle] = expired;
     const atCutoff = revealToken({ expiresAt: CUTOFF });
     const later = revealToken({ expiresAt: daysAfterCutoff(1), consumedAt: daysAfterCutoff(1) });
-    for (const token of [...expired, atCutoff, later]) await store.insertRevealToken(token);
+    for (const token of [...expired, atCutoff, later]) await insertTestRevealToken(store, token);
     const stored = async (token: RevealTokenRecord | undefined) =>
       (await store.getRevealToken(token?.tokenHash ?? '')) !== null;
 
@@ -166,6 +167,18 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
       true,
       true,
     ]);
+  });
+
+  it('refuses to save a token if retention deleted its mandate after the lookup', async () => {
+    const { store } = await make();
+    const old = mandate();
+    const token = revealToken({ mandateId: old.id, expiresAt: daysAfterCutoff(1) });
+    await store.insertMandate(old);
+    expect(await store.getMandate(TENANT, old.id)).not.toBeNull();
+    expect(await store.purgeMandates(CUTOFF, 1)).toBe(1);
+
+    expect(await store.insertRevealToken(token)).toBe(false);
+    expect(await store.getRevealToken(token.tokenHash)).toBeNull();
   });
 
   it('purges mandates created before the cutoff unless a reveal token still names them', async () => {
@@ -240,7 +253,8 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     await store.insertCard(inMandate);
     await store.insertCard(inToken);
     await store.insertMandate(mandate({ cardId: inMandate.id, createdAt: daysAfterCutoff(1) }));
-    await store.insertRevealToken(
+    await insertTestRevealToken(
+      store,
       revealToken({ cardId: inToken.id, expiresAt: daysAfterCutoff(1) }),
     );
 
@@ -248,10 +262,10 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     expect(await cardRow(inMandate.id)).not.toBeNull();
     expect(await cardRow(inToken.id)).not.toBeNull();
 
-    // With the token and the mandate purged, nothing names the cards any more.
+    // With the token and both mandates purged, nothing names the cards any more.
     const later = daysAfterCutoff(2);
     expect(await store.purgeRevealTokens(later, 5)).toBe(1);
-    expect(await store.purgeMandates(later, 5)).toBe(1);
+    expect(await store.purgeMandates(later, 5)).toBe(2);
     expect(await store.purgeInactiveCards(CUTOFF, 5)).toBe(2);
   });
 });

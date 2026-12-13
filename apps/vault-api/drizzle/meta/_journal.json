@@ -50,6 +50,20 @@
       "when": 1781914454161,
       "tag": "0006_api_key_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1781914454162,
+      "tag": "0007_reveal_token_mandate",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1781914454163,
+      "tag": "0008_pending_admin_audits",
+      "breakpoints": true
     }
   ]
 }

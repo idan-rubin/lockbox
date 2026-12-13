@@ -2,6 +2,27 @@ export type ApiKeyKind = 'secret' | 'public';
 
 export type TenantStatus = 'active' | 'suspended';
 
+export type AdminChange =
+  | { event: 'api_key_revoked'; keyId: string }
+  | { event: 'tenant_status_changed'; tenantId: string; status: TenantStatus };
+
+export interface PendingAdminAudit {
+  id: string;
+  tenantId: string;
+  event: AdminChange['event'];
+  reason: string;
+  createdAt: Date;
+}
+
+export function adminAudit(change: AdminChange, tenantId: string, createdAt: Date) {
+  return {
+    tenantId,
+    event: change.event,
+    reason: change.event === 'api_key_revoked' ? `key=${change.keyId}` : `status=${change.status}`,
+    createdAt,
+  };
+}
+
 export interface ApiKeyRecord {
   id: string;
   tenantId: string;
@@ -111,6 +132,12 @@ export interface Store {
   /** Null when the tenant has no row. */
   getTenantStatus(id: string): Promise<TenantStatus | null>;
 
+  /** Change a row and queue its audit event atomically. False for a missing or unchanged row. */
+  applyAdminChange(change: AdminChange, at: Date): Promise<boolean>;
+  /** Only scheduled maintenance requests pending events across all tenants. */
+  pendingAdminAudits(tenantId: string | undefined, limit?: number): Promise<PendingAdminAudit[]>;
+  acknowledgeAdminAudit(id: string): Promise<void>;
+
   insertCard(card: CardRecord): Promise<void>;
   getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null>;
   getCardByIdForTenant(tenantId: string, cardId: string): Promise<CardRecord | null>;
@@ -132,7 +159,8 @@ export interface Store {
   getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;
   consumeMandate(tenantId: string, mandateId: string, now: Date): Promise<MandateRecord | null>;
 
-  insertRevealToken(token: RevealTokenRecord): Promise<void>;
+  /** False if retention removed the mandate before this token could be saved. */
+  insertRevealToken(token: RevealTokenRecord): Promise<boolean>;
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null>;
   /** Atomically consume a single-use token bound to userId. Returns the row on success, else null. */
   consumeRevealToken(
@@ -147,7 +175,7 @@ export interface Store {
   expireRevealTokens(tenantId: string, at: Date): Promise<number>;
 
   // Retention purge. Each call deletes at most `limit` rows, the oldest first, and answers
-  // how many it deleted. No foreign keys are declared, so each one checks its references.
+  // how many it deleted. Each one checks its references before deleting.
   /** Reveal tokens that expired before `cutoff`. */
   purgeRevealTokens(cutoff: Date, limit: number): Promise<number>;
   /** Mandates created before `cutoff` that no reveal token names. */

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { describe, expect, it } from 'vitest';
 import { InMemoryAuditStore } from '../audit/store.js';
 import { type Kms, LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
 import { cardRecord } from '../store/test-cards.js';
+import { insertTestRevealToken } from '../store/test-tokens.js';
 import { panAad } from '../vault/aad.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
 import type { RevealInput, VaultProvider } from '../vault/provider.js';
@@ -101,13 +103,6 @@ async function migratingStore() {
 
 async function storedRef(store: InMemoryStore, id: string) {
   return (await store.getCardByIdForTenant(TENANT, id))?.vaultRef ?? '';
-}
-
-function messageOf(failure: Promise<unknown>): Promise<string> {
-  return failure.then(
-    () => 'no failure',
-    (err: unknown) => (err instanceof Error ? err.message : 'not an error'),
-  );
 }
 
 /** A vault whose check of a stored card fails the way the test says. */
@@ -227,21 +222,13 @@ describe('admin verify-keys', () => {
       cardRecord({ id: unparsed, tenantId: TENANT, vaultRef: 'not-a-reference' }),
     );
     const unreadable = await addCard(store, currentOnly, { id: idAt(2), aadCardId: idAt(3) });
-    const reason = await messageOf(
-      currentOnly.verify({
-        tenantId: TENANT,
-        vaultRef: await storedRef(store, unreadable),
-        aad: panAad(TENANT, unreadable),
-      }),
-    );
 
     const { err } = await run(['verify-keys'], store, currentOnly);
     expect(err).toEqual([
       `verify-keys: unknown card ${unknown} tenant ${TENANT} key "old": this vault does not hold that key`,
       `verify-keys: unknown card ${unparsed} tenant ${TENANT} key unparsed: the reference does not parse`,
-      `verify-keys: unreadable card ${unreadable} tenant ${TENANT} key "new": ${reason}`,
+      `verify-keys: unreadable card ${unreadable} tenant ${TENANT} key "new": Error`,
     ]);
-    expect(reason).not.toBe('no failure');
   });
 
   it('never writes a stored reference or key material', async () => {
@@ -272,15 +259,18 @@ describe('admin verify-keys', () => {
     ]);
   });
 
-  it('keeps the reason for a failure on one bounded line', async () => {
-    const store = await storeOf(['current']);
-    const wordy = new UnverifiableVault(
-      () => new Error(`first line\r\n\tsecond\u001b line ${'x'.repeat(500)}`),
+  it('keeps provider messages that quote the reference out of both commands', async () => {
+    const store = await storeOf(['ok']);
+    const quoting = new UnverifiableVault(
+      (vaultRef) => new Error(`failed for ${vaultRef}\nprivate provider details`),
     );
-    const { err } = await run(['verify-keys'], store, wordy);
-    expect(err).toEqual([
-      `verify-keys: unreadable card ${idAt(0)} tenant ${TENANT} key "new": ` +
-        `first line second line ${'x'.repeat(177)}`,
+    const verified = await run(['verify-keys'], store, quoting);
+    const rewrapped = await run(['rewrap-keys'], store, quoting);
+    expect(verified.err).toEqual([
+      `verify-keys: unreadable card ${idAt(0)} tenant ${TENANT} key "old": Error`,
+    ]);
+    expect(rewrapped.err).toEqual([
+      `rewrap-keys: failed card ${idAt(0)} tenant ${TENANT} key "old": Error`,
     ]);
   });
 
@@ -420,9 +410,6 @@ describe('admin rewrap-keys', () => {
       value: PAN,
       aad: panAad(TENANT, randomUUID()),
     });
-    const reason = await messageOf(
-      current.verify({ tenantId: TENANT, vaultRef: elsewhere.vaultRef, aad: panAad(TENANT, id) }),
-    );
 
     const { code, report, err } = await run(['rewrap-keys'], store, new RewrapsTo(elsewhere));
     expect(report).toEqual({
@@ -434,8 +421,27 @@ describe('admin rewrap-keys', () => {
     });
     expect(code).toBe(1);
     expect(await storedRef(store, id)).toBe(stored);
-    expect(err).toEqual([`rewrap-keys: failed card ${id} tenant ${TENANT} key "old": ${reason}`]);
-    expect(reason).not.toBe('no failure');
+    expect(err).toEqual([`rewrap-keys: failed card ${id} tenant ${TENANT} key "old": Error`]);
+  });
+
+  it('reports the database code without either reference when a swap fails', async () => {
+    const store = await storeOf(['ok']);
+    const stored = await storedRef(store, idAt(0));
+    store.replaceCardVaultRef = (_tenant, _id, from, to) => {
+      const cause = Object.assign(new Error('private details'), {
+        code: '40001',
+        severity: 'ERROR',
+      });
+      return Promise.reject(new DrizzleQueryError('update cards', [from, to], cause));
+    };
+
+    const { code, err, report } = await run(['rewrap-keys'], store, current);
+    expect(code).toBe(1);
+    expect(report).toMatchObject({ rewrapped: 0, failed: 1 });
+    expect(err).toEqual([
+      `rewrap-keys: failed card ${idAt(0)} tenant ${TENANT} key "old": database error 40001`,
+    ]);
+    expect(await storedRef(store, idAt(0))).toBe(stored);
   });
 
   it('keeps a reference that changed between the listing and the swap', async () => {
@@ -541,7 +547,7 @@ describe('admin purge', () => {
   async function storeWithTokens() {
     const store = new InMemoryStore();
     const tokens = [expiredToken(91), expiredToken(2)];
-    for (const token of tokens) await store.insertRevealToken(token);
+    for (const token of tokens) await insertTestRevealToken(store, token, NOW);
     return { store, tokens };
   }
 
@@ -611,8 +617,14 @@ describe('admin purge', () => {
 });
 
 describe('admin', () => {
-  it('rejects a command it does not know', async () => {
-    for (const args of [['drop-everything'], []]) {
+  it('rejects unknown commands and extra maintenance arguments at dispatch', async () => {
+    for (const args of [
+      ['drop-everything'],
+      [],
+      ['purge', '--dry-run'],
+      ['rewrap-keys', '--tenant', TENANT],
+      ['verify-keys', 'extra'],
+    ]) {
       const { code, out, err } = await run(args, new InMemoryStore(), current);
       expect(code).toBe(2);
       expect(err).toEqual([USAGE]);

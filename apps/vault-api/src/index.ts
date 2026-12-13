@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { flushAdminAudits } from './audit/admin.js';
 import { createBackends, seedApiKeys } from './backends.js';
 import { configWarnings, loadConfig } from './config.js';
 import { describeError, RedisErrorLog } from './logging.js';
@@ -46,11 +47,15 @@ async function main(): Promise<void> {
   // Every replica runs the purge. It only deletes what is past retention, so that is safe.
   // Its audit row goes through the app's audit store, which logs it and counts a failed write.
   stopPurge = schedulePurge({
-    run: () =>
-      purgeExpired({ store: backends.store, audit, logger: app.log }, new Date(), {
+    run: async () => {
+      if (!(await flushAdminAudits({ store: backends.store, audit }))) {
+        app.log.error('admin_audit_delivery_failed');
+      }
+      return purgeExpired({ store: backends.store, audit, logger: app.log }, new Date(), {
         retentionDays: config.LOCKBOX_RETENTION_DAYS,
         auditRetentionDays: config.LOCKBOX_AUDIT_RETENTION_DAYS,
-      }),
+      });
+    },
     logger: app.log,
   });
 }

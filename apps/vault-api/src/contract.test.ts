@@ -9,7 +9,7 @@ import type {
 } from '@lockbox/types';
 import type { Redis } from 'ioredis';
 import RedisMock from 'ioredis-mock';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InMemoryAuditStore } from './audit/store.js';
 import type { SessionRevocationStore } from './auth/session-revocation.js';
 import {
@@ -82,6 +82,23 @@ describe('vault-api contract', () => {
     const res = await requestRevealToken(app, mandateId);
     expect(res.statusCode).toBe(400);
     expect(res.json<ApiError>().error.code).toBe('cvv_expired');
+    await app.close();
+  });
+
+  it('returns mandate_not_found if retention wins the race to save a reveal token', async () => {
+    const audit = new InMemoryAuditStore();
+    const { app, store, clock, mandateId } = await setupRevealableCard(makeClock(), audit);
+    const save = store.insertRevealToken.bind(store);
+    const insert = vi.spyOn(store, 'insertRevealToken').mockImplementationOnce(async (token) => {
+      await store.purgeMandates(new Date(clock.now().getTime() + 1), 1);
+      return save(token);
+    });
+
+    const response = await requestRevealToken(app, mandateId);
+    expect(response.statusCode).toBe(404);
+    expect(response.json<ApiError>().error.code).toBe('mandate_not_found');
+    expect(insert).toHaveBeenCalledOnce();
+    expect(audit.events.some((row) => row.event === 'reveal_token_minted')).toBe(false);
     await app.close();
   });
 

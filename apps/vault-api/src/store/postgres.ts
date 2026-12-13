@@ -1,6 +1,15 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
-import { apiKeys, cards, mandates, revealTokens, tenants } from '../db/schema.js';
+import {
+  apiKeys,
+  cards,
+  mandates,
+  pendingAdminAudits,
+  revealTokens,
+  tenants,
+} from '../db/schema.js';
+import { databaseErrorCode } from '../errors.js';
+import { adminAudit, type AdminChange, type PendingAdminAudit } from './types.js';
 import type {
   ApiKeyKind,
   ApiKeyRecord,
@@ -127,6 +136,43 @@ export class PostgresStore implements Store {
       .limit(1);
     const row = rows[0];
     return row ? tenantStatus(row.status) : null;
+  }
+
+  async applyAdminChange(change: AdminChange, at: Date): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      // Only the transaction that changes the row creates an event, even with concurrent retries.
+      const [updated] =
+        change.event === 'api_key_revoked'
+          ? await tx
+              .update(apiKeys)
+              .set({ revokedAt: at })
+              .where(and(eq(apiKeys.id, change.keyId), isNull(apiKeys.revokedAt)))
+              .returning({ tenantId: apiKeys.tenantId })
+          : await tx
+              .update(tenants)
+              .set({ status: change.status })
+              .where(and(eq(tenants.id, change.tenantId), ne(tenants.status, change.status)))
+              .returning({ tenantId: tenants.id });
+      if (!updated) return false;
+      await tx.insert(pendingAdminAudits).values(adminAudit(change, updated.tenantId, at));
+      return true;
+    });
+  }
+
+  async pendingAdminAudits(
+    tenantId: string | undefined,
+    limit = 100,
+  ): Promise<PendingAdminAudit[]> {
+    return this.db
+      .select()
+      .from(pendingAdminAudits)
+      .where(tenantId === undefined ? undefined : eq(pendingAdminAudits.tenantId, tenantId))
+      .orderBy(asc(pendingAdminAudits.createdAt), asc(pendingAdminAudits.id))
+      .limit(limit);
+  }
+
+  async acknowledgeAdminAudit(id: string): Promise<void> {
+    await this.db.delete(pendingAdminAudits).where(eq(pendingAdminAudits.id, id));
   }
 
   async insertCard(card: CardRecord): Promise<void> {
@@ -275,8 +321,16 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
-  async insertRevealToken(token: RevealTokenRecord): Promise<void> {
-    await this.db.insert(revealTokens).values(token);
+  async insertRevealToken(token: RevealTokenRecord): Promise<boolean> {
+    try {
+      await this.db.insert(revealTokens).values(token);
+      return true;
+    } catch (error) {
+      // The only foreign key on reveal_tokens is the mandate. A concurrent purge may
+      // have removed it after the service read it but before this insert took its lock.
+      if (databaseErrorCode(error) === '23503') return false;
+      throw error;
+    }
   }
 
   async getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null> {
@@ -338,21 +392,39 @@ export class PostgresStore implements Store {
   }
 
   async purgeMandates(cutoff: Date, limit: number): Promise<number> {
-    const tokenOfMandate = this.db
-      .select({ one: sql`1` })
-      .from(revealTokens)
-      .where(eq(revealTokens.mandateId, mandates.id));
-    const doomed = this.db
-      .select({ id: mandates.id })
-      .from(mandates)
-      .where(and(lt(mandates.createdAt, cutoff), notExists(tokenOfMandate)))
-      .orderBy(asc(mandates.createdAt))
-      .limit(limit);
-    const deleted = await this.db
-      .delete(mandates)
-      .where(inArray(mandates.id, doomed))
-      .returning({ id: mandates.id });
-    return deleted.length;
+    return this.db.transaction(
+      async (tx) => {
+        const tokenOfMandate = tx
+          .select({ one: sql`1` })
+          .from(revealTokens)
+          .where(eq(revealTokens.mandateId, mandates.id));
+        const candidates = await tx
+          .select({ id: mandates.id })
+          .from(mandates)
+          .where(and(lt(mandates.createdAt, cutoff), notExists(tokenOfMandate)))
+          .orderBy(asc(mandates.createdAt))
+          .limit(limit)
+          .for('update', { skipLocked: true });
+        if (candidates.length === 0) return 0;
+
+        // An insert may have committed between the first statement's snapshot and its row
+        // lock. Check again with a fresh snapshot while the locks prevent new references.
+        const deleted = await tx
+          .delete(mandates)
+          .where(
+            and(
+              inArray(
+                mandates.id,
+                candidates.map((m) => m.id),
+              ),
+              notExists(tokenOfMandate),
+            ),
+          )
+          .returning({ id: mandates.id });
+        return deleted.length;
+      },
+      { isolationLevel: 'read committed' },
+    );
   }
 
   async purgeInactiveCards(cutoff: Date, limit: number): Promise<number> {

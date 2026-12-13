@@ -7,8 +7,9 @@ import type { AuditEvent, AuditRecord, AuditStore } from './store.js';
 export class PostgresAuditStore implements AuditStore {
   constructor(private readonly db: Database) {}
 
-  async record(record: AuditRecord): Promise<void> {
-    await this.db.insert(revealEvents).values({
+  async record(record: AuditRecord, deliveryId?: string): Promise<void> {
+    const insert = this.db.insert(revealEvents).values({
+      id: deliveryId,
       tenantId: record.tenantId,
       userId: record.userId,
       presentedUserId: record.presentedUserId ?? null,
@@ -23,6 +24,8 @@ export class PostgresAuditStore implements AuditStore {
       requestId: record.requestId ?? null,
       createdAt: record.at,
     });
+    if (deliveryId) await insert.onConflictDoNothing({ target: revealEvents.id });
+    else await insert;
   }
 
   // Served by the (tenant_id, created_at) index.

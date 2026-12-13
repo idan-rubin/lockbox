@@ -7,8 +7,8 @@ const key = z.string().min(MIN_KEY_LENGTH);
 const seedSchema = z
   .array(
     z.object({
-      // Any UUID the database stores, whatever its version.
-      tenantId: z.guid(),
+      // PostgreSQL returns UUIDs in lowercase. Compare the same spelling on every rerun.
+      tenantId: z.guid().transform((id) => id.toLowerCase()),
       publicKey: key,
       secretKey: key,
       mode: z.string().optional(),

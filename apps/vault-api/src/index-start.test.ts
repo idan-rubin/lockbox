@@ -79,8 +79,9 @@ async function startOver(rows: AuditStore) {
   const stream = { write: (line: string) => lines.push(JSON.parse(line) as Line) };
   const log = Fastify({ logger: { level: 'info', stream } }).log;
   const wrapper = new LoggingAuditStore(rows, log);
+  const store = new InMemoryStore();
   started.backends = {
-    store: new InMemoryStore(),
+    store,
     audit: rows,
     dispose: () => Promise.resolve(),
   };
@@ -92,10 +93,33 @@ async function startOver(rows: AuditStore) {
   await vi.waitFor(() => expect(started.schedule).toBeDefined());
   const run = started.schedule?.run ?? (() => Promise.reject(new Error('no purge scheduled')));
   const named = (msg: string) => lines.filter((line) => line.msg === msg);
-  return { run, wrapper, named };
+  return { run, wrapper, named, store };
 }
 
 describe('the purge the server schedules', () => {
+  it('retries pending admin events without blocking retention if delivery fails', async () => {
+    let failing = true;
+    const rows = new FailingAuditStore((event) => failing && event === 'tenant_status_changed');
+    const { store, run, named } = await startOver(rows);
+    const tenantId = 'tenant';
+    await store.ensureTenant(tenantId, tenantId);
+    const at = new Date();
+    await store.applyAdminChange(
+      { event: 'tenant_status_changed', tenantId, status: 'suspended' },
+      at,
+    );
+    await run();
+    expect(named('admin_audit_delivery_failed')).toHaveLength(1);
+    expect(rows.events.map((row) => row.event)).toEqual(['data_purged']);
+    failing = false;
+    await run();
+    await run();
+    expect(rows.events.filter((row) => row.event === 'tenant_status_changed')).toMatchObject([
+      { actor: 'admin-cli', tenantId, at, reason: 'status=suspended' },
+    ]);
+    expect(await store.pendingAdminAudits(tenantId)).toEqual([]);
+  });
+
   it('writes its audit row through the app’s audit wrapper, which logs it', async () => {
     const rows = new InMemoryAuditStore();
     const { run, named } = await startOver(rows);

@@ -7,6 +7,7 @@ import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { InMemoryStore } from './memory.js';
 import { PostgresStore } from './postgres.js';
+import { insertTestRevealToken } from './test-tokens.js';
 import type {
   CardRecord,
   CardVaultRef,
@@ -119,7 +120,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     const c = card(TENANT_A, 'owner');
     await store.insertCard(c);
     const tok = revealToken(TENANT_A, 'owner', c.id);
-    await store.insertRevealToken(tok);
+    await insertTestRevealToken(store, tok);
     expect(await store.consumeRevealToken(tok.tokenHash, 'attacker', new Date())).toBeNull();
     expect(await store.consumeRevealToken(tok.tokenHash, 'owner', new Date())).not.toBeNull();
   });
@@ -136,7 +137,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     const c = card(TENANT_A, 'racer');
     await store.insertCard(c);
     const tok = revealToken(TENANT_A, 'racer', c.id);
-    await store.insertRevealToken(tok);
+    await insertTestRevealToken(store, tok);
     const now = new Date();
     const [a, b] = await Promise.all([
       store.consumeRevealToken(tok.tokenHash, 'racer', now),
@@ -159,7 +160,7 @@ describe.each(impls)('Store reveal tokens of one tenant: %s', (_name, make) => {
     const store = await make();
     const tenantId = randomUUID();
     const open = [tokenUntil(tenantId, 300), tokenUntil(tenantId, 3600)];
-    for (const token of open) await store.insertRevealToken(token);
+    for (const token of open) await insertTestRevealToken(store, token);
 
     expect(await store.expireRevealTokens(tenantId, secondsAfter(60))).toBe(2);
     for (const token of open) {
@@ -183,7 +184,7 @@ describe.each(impls)('Store reveal tokens of one tenant: %s', (_name, make) => {
     const endingNow = tokenUntil(tenantId, 60);
     const elsewhere = tokenUntil(randomUUID(), 300);
     for (const token of [open, consumed, expired, endingNow, elsewhere]) {
-      await store.insertRevealToken(token);
+      await insertTestRevealToken(store, token);
     }
     expect(
       await store.consumeRevealToken(consumed.tokenHash, 'user-1', secondsAfter(10)),

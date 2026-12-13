@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { adminAudit, type AdminChange, type PendingAdminAudit } from './types.js';
 import type {
   ApiKeyRecord,
   CardRecord,
@@ -19,6 +21,7 @@ type StoredApiKey = Omit<ApiKeyRecord, 'tenantStatus'>;
 export class InMemoryStore implements Store {
   private readonly apiKeys = new Map<string, StoredApiKey>();
   private readonly tenants = new Map<string, { name: string; status: TenantStatus }>();
+  private readonly pendingAudits = new Map<string, PendingAdminAudit>();
   private readonly cards = new Map<string, CardRecord>();
   private readonly mandates = new Map<string, MandateRecord>();
   private readonly revealTokens = new Map<string, RevealTokenRecord>();
@@ -95,6 +98,37 @@ export class InMemoryStore implements Store {
 
   private storedApiKey(id: string): StoredApiKey | undefined {
     return [...this.apiKeys.values()].find((key) => key.id === id);
+  }
+
+  applyAdminChange(change: AdminChange, at: Date): Promise<boolean> {
+    let tenantId: string;
+    if (change.event === 'api_key_revoked') {
+      const key = this.storedApiKey(change.keyId);
+      if (!key || key.revokedAt) return Promise.resolve(false);
+      key.revokedAt = at;
+      tenantId = key.tenantId;
+    } else {
+      const tenant = this.tenants.get(change.tenantId);
+      if (!tenant || tenant.status === change.status) return Promise.resolve(false);
+      tenant.status = change.status;
+      tenantId = change.tenantId;
+    }
+    const id = randomUUID();
+    this.pendingAudits.set(id, { id, ...adminAudit(change, tenantId, at) });
+    return Promise.resolve(true);
+  }
+
+  pendingAdminAudits(tenantId: string | undefined, limit = 100): Promise<PendingAdminAudit[]> {
+    return Promise.resolve(
+      [...this.pendingAudits.values()]
+        .filter((row) => tenantId === undefined || row.tenantId === tenantId)
+        .slice(0, limit),
+    );
+  }
+
+  acknowledgeAdminAudit(id: string): Promise<void> {
+    this.pendingAudits.delete(id);
+    return Promise.resolve();
   }
 
   private withTenantStatus(key: StoredApiKey): ApiKeyRecord {
@@ -220,9 +254,10 @@ export class InMemoryStore implements Store {
     return Promise.resolve({ ...mandate });
   }
 
-  insertRevealToken(token: RevealTokenRecord): Promise<void> {
+  insertRevealToken(token: RevealTokenRecord): Promise<boolean> {
+    if (!this.mandates.has(token.mandateId)) return Promise.resolve(false);
     this.revealTokens.set(token.tokenHash, { ...token });
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   getRevealToken(tokenHash: string): Promise<RevealTokenRecord | null> {

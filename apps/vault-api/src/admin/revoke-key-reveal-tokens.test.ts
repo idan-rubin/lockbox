@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { type AuditStore, InMemoryAuditStore } from '../audit/store.js';
 import { InMemoryStore } from '../store/memory.js';
+import { insertTestRevealToken } from '../store/test-tokens.js';
 import type { RevealTokenRecord } from '../store/types.js';
 import { FailingAuditStore, makeClock } from '../test-helpers.js';
 import { runKeyCommand } from './keys.js';
@@ -37,7 +38,7 @@ async function harness(audit: AuditStore = new InMemoryAuditStore()) {
       consumedAt: null,
       createdAt: clock.now(),
     };
-    await store.insertRevealToken(token);
+    await insertTestRevealToken(store, token);
     return token;
   };
   const expiryOf = async (token: RevealTokenRecord) =>
