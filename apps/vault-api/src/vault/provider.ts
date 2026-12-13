@@ -53,6 +53,10 @@ export interface RewrappableVault {
   wrappingKey(vaultRef: string): WrappingKey;
   /** Checks that a reference still decrypts with a configured key. Returns no plaintext. */
   verify(input: RevealInput): Promise<void>;
+  /** Checks that the current key unwraps a data key it wrapped. Reads no stored reference. */
+  verifyCurrentKey(): Promise<void>;
+  /** Checks that the key a reference names unwraps its data key. The payload stays sealed. */
+  verifyDataKey(vaultRef: string): Promise<void>;
   /** Wraps the reference's data key under the current key. The ciphertext is left as it is. */
   rewrap(vaultRef: string): Promise<{ vaultRef: string }>;
 }

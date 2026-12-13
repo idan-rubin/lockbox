@@ -104,18 +104,23 @@ export async function authenticateBrowser(
   try {
     revoked = await revocations.isRevoked(claims.jti, now);
   } catch (err) {
-    req.log.warn({ err }, 'session_revocation_check_failed'); // fail open on store outage
-    return auth;
+    req.log.error({ err }, 'session_revocation_check_failed');
+    throw Errors.unavailable();
   }
   if (revoked) throw Errors.unauthorized('Session has been revoked');
   verifiedRequests.set(req, auth);
   return auth;
 }
 
-export function bearerToken(req: FastifyRequest): string {
+/** The bearer token as authentication reads it, or null when the request carries none. */
+export function presentedBearerToken(req: FastifyRequest): string | null {
   const auth = headerString(req, 'authorization');
-  if (!auth || !/^bearer /i.test(auth)) {
-    throw Errors.unauthorized('Missing bearer token');
-  }
+  if (!auth || !/^bearer /i.test(auth)) return null;
   return auth.slice('bearer '.length).trim();
+}
+
+export function bearerToken(req: FastifyRequest): string {
+  const token = presentedBearerToken(req);
+  if (token === null) throw Errors.unauthorized('Missing bearer token');
+  return token;
 }

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { LocalKms } from '../crypto/kms.js';
+import { type Kms, LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
 import { cardRecord } from '../store/test-cards.js';
 import { panAad } from '../vault/aad.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
-import type { VaultProvider } from '../vault/provider.js';
+import type { RevealInput, VaultProvider } from '../vault/provider.js';
+import { ProviderBackedVault } from '../vault/provider-backed.js';
 import { runAdmin } from './commands.js';
 
 const PAN = '4242424242424242';
@@ -16,22 +17,66 @@ const before = new EnvelopeVaultProvider(oldKms);
 const current = new EnvelopeVaultProvider(newKms, [oldKms]);
 const currentOnly = new EnvelopeVaultProvider(newKms);
 
-async function addCard(store: InMemoryStore, vault: VaultProvider, aadCardId?: string) {
-  const id = randomUUID();
+const lostKey = new EnvelopeVaultProvider(new LocalKms('lost', 'lost-secret'));
+// Its key named "lost" is not the one that wrapped the cards. A run meets what a wrong secret
+// or a key service that does not answer gives it: the key is known and nothing decrypts.
+const previousWithWrongKey = [oldKms, new LocalKms('lost', 'not-the-lost-secret')];
+const failing = new EnvelopeVaultProvider(newKms, previousWithWrongKey);
+const wrappedBy = {
+  ok: before,
+  bad: lostKey,
+  unknown: new EnvelopeVaultProvider(new LocalKms('gone', 'gone-secret')),
+  current,
+};
+type CardKind = keyof typeof wrappedBy;
+
+const STOP_REASON = 'The key service may be unreachable or the key wrong.';
+
+async function addCard(
+  store: InMemoryStore,
+  vault: VaultProvider,
+  { id = randomUUID(), aadCardId = id }: { id?: string; aadCardId?: string } = {},
+) {
   const { vaultRef } = await vault.store({
     tenantId: TENANT,
     classification: 'pan',
     value: PAN,
-    aad: panAad(TENANT, aadCardId ?? id),
+    aad: panAad(TENANT, aadCardId),
   });
   await store.insertCard(cardRecord({ id, tenantId: TENANT, userId: id, vaultRef }));
   return id;
 }
 
+// Cards are read in id order, so these ids fix the order a run meets them in.
+function idAt(position: number): string {
+  return `${position.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
+}
+
+async function fill<S extends InMemoryStore>(store: S, kinds: readonly CardKind[]): Promise<S> {
+  for (const [position, kind] of kinds.entries()) {
+    await addCard(store, wrappedBy[kind], { id: idAt(position) });
+  }
+  return store;
+}
+
+function storeOf(kinds: readonly CardKind[]) {
+  return fill(new InMemoryStore(), kinds);
+}
+
+function cards(count: number, kind: CardKind): CardKind[] {
+  return Array.from({ length: count }, () => kind);
+}
+
 async function run(args: string[], store: InMemoryStore, vault: VaultProvider) {
-  const lines: string[] = [];
-  const code = await runAdmin(args, { store, vault, out: (line) => lines.push(line) });
-  return { code, report: JSON.parse(lines[0] ?? 'null') as unknown };
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await runAdmin(args, {
+    store,
+    vault,
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+  });
+  return { code, report: JSON.parse(out[0] ?? 'null') as unknown, out, err };
 }
 
 async function migratingStore() {
@@ -42,9 +87,56 @@ async function migratingStore() {
   return store;
 }
 
+async function storedRef(store: InMemoryStore, id: string) {
+  return (await store.getCardByIdForTenant(TENANT, id))?.vaultRef ?? '';
+}
+
+function messageOf(failure: Promise<unknown>): Promise<string> {
+  return failure.then(
+    () => 'no failure',
+    (err: unknown) => (err instanceof Error ? err.message : 'not an error'),
+  );
+}
+
+/** A vault whose check of a stored card fails the way the test says. */
+class UnverifiableVault extends EnvelopeVaultProvider {
+  constructor(
+    private readonly failure: (vaultRef: string) => Error,
+    previous: readonly Kms[] = [oldKms],
+  ) {
+    super(newKms, previous);
+  }
+
+  override verify({ vaultRef }: RevealInput): Promise<void> {
+    return Promise.reject(this.failure(vaultRef));
+  }
+}
+
+/** A vault that hands every rewrap the same reference. */
+class RewrapsTo extends EnvelopeVaultProvider {
+  constructor(private readonly rewrapped: { vaultRef: string }) {
+    super(newKms, [oldKms]);
+  }
+
+  override rewrap(): Promise<{ vaultRef: string }> {
+    return Promise.resolve(this.rewrapped);
+  }
+}
+
+/** A store in which another writer changes the chosen cards just before a swap reaches them. */
+class RacingStore extends InMemoryStore {
+  readonly concurrent = new Map<string, string>();
+
+  override async replaceCardVaultRef(tenantId: string, cardId: string, from: string, to: string) {
+    const other = this.concurrent.get(cardId);
+    if (other !== undefined) await super.replaceCardVaultRef(tenantId, cardId, from, other);
+    return super.replaceCardVaultRef(tenantId, cardId, from, to);
+  }
+}
+
 describe('admin verify-keys', () => {
-  it.fails('counts stored cards by the key that wrapped them', async () => {
-    const { code, report } = await run(['verify-keys'], await migratingStore(), current);
+  it('counts stored cards by the key that wrapped them', async () => {
+    const { code, report, err } = await run(['verify-keys'], await migratingStore(), current);
     expect(report).toEqual({
       command: 'verify-keys',
       total: 3,
@@ -55,9 +147,10 @@ describe('admin verify-keys', () => {
       unknownKeyIds: [],
     });
     expect(code).toBe(0);
+    expect(err).toEqual([]);
   });
 
-  it.fails('fails when cards were wrapped by a key the vault does not hold', async () => {
+  it('fails when cards were wrapped by a key the vault does not hold', async () => {
     const { code, report } = await run(['verify-keys'], await migratingStore(), currentOnly);
     expect(report).toEqual({
       command: 'verify-keys',
@@ -71,9 +164,9 @@ describe('admin verify-keys', () => {
     expect(code).toBe(1);
   });
 
-  it.fails('fails when a stored card no longer decrypts', async () => {
+  it('fails when a stored card no longer decrypts', async () => {
     const store = new InMemoryStore();
-    await addCard(store, current, randomUUID());
+    await addCard(store, current, { aadCardId: randomUUID() });
     const { code, report } = await run(['verify-keys'], store, current);
     expect(report).toEqual({
       command: 'verify-keys',
@@ -86,12 +179,164 @@ describe('admin verify-keys', () => {
     });
     expect(code).toBe(1);
   });
+
+  it('prints one compact line that tells the deploy script no card needs the previous key', async () => {
+    const store = new InMemoryStore();
+    await addCard(store, current);
+    const { code, out } = await run(['verify-keys'], store, current);
+    expect(out).toEqual([
+      '{"command":"verify-keys","total":1,"current":1,"previous":0,"unknown":0,"unreadable":0,"unknownKeyIds":[]}',
+    ]);
+    // scripts/deploy.sh reads this text before it retires the previous key.
+    expect(out[0]).toContain('"previous":0,');
+    expect(code).toBe(0);
+  });
+
+  it('checks every card of a store larger than one page', async () => {
+    const store = await storeOf(cards(450, 'ok'));
+    const { code, report } = await run(['verify-keys'], store, current);
+    expect(report).toEqual({
+      command: 'verify-keys',
+      total: 450,
+      current: 0,
+      previous: 450,
+      unknown: 0,
+      unreadable: 0,
+      unknownKeyIds: [],
+    });
+    expect(code).toBe(0);
+  });
+
+  it('names each card it could not check, the key it names and why', async () => {
+    const store = new InMemoryStore();
+    const unknown = await addCard(store, before, { id: idAt(0) });
+    const unparsed = idAt(1);
+    await store.insertCard(
+      cardRecord({ id: unparsed, tenantId: TENANT, vaultRef: 'not-a-reference' }),
+    );
+    const unreadable = await addCard(store, currentOnly, { id: idAt(2), aadCardId: idAt(3) });
+    const reason = await messageOf(
+      currentOnly.verify({
+        tenantId: TENANT,
+        vaultRef: await storedRef(store, unreadable),
+        aad: panAad(TENANT, unreadable),
+      }),
+    );
+
+    const { err } = await run(['verify-keys'], store, currentOnly);
+    expect(err).toEqual([
+      `verify-keys: unknown card ${unknown} tenant ${TENANT} key "old": this vault does not hold that key`,
+      `verify-keys: unknown card ${unparsed} tenant ${TENANT} key unparsed: the reference does not parse`,
+      `verify-keys: unreadable card ${unreadable} tenant ${TENANT} key "new": ${reason}`,
+    ]);
+    expect(reason).not.toBe('no failure');
+  });
+
+  it('never writes a stored reference or key material', async () => {
+    const store = await storeOf(['unknown', 'bad']);
+    // As a JSON parser does, this error quotes the start of what it was given.
+    const quoting = new UnverifiableVault(
+      (vaultRef) => new SyntaxError(`Unexpected token, "${vaultRef.slice(0, 10)}"... is not JSON`),
+      previousWithWrongKey,
+    );
+    const verified = await run(['verify-keys'], store, failing);
+    const quoted = await run(['verify-keys'], store, quoting);
+    const rewrapped = await run(['rewrap-keys'], store, failing);
+    const written = [verified, quoted, rewrapped].flatMap(({ out, err }) => [...out, ...err]);
+    expect(written).toHaveLength(9);
+
+    const secrets = (await store.listCardVaultRefs(null, 10)).flatMap(({ vaultRef }) => {
+      const bundle = JSON.parse(Buffer.from(vaultRef, 'base64url').toString('utf8')) as Record<
+        string,
+        unknown
+      >;
+      return [vaultRef.slice(0, 10), bundle.w, bundle.i, bundle.t, bundle.c];
+    });
+    expect(secrets.every((part) => typeof part === 'string' && part.length >= 10)).toBe(true);
+    for (const secret of secrets) expect(written.join('\n')).not.toContain(secret);
+    expect(quoted.err).toEqual([
+      `verify-keys: unknown card ${idAt(0)} tenant ${TENANT} key "gone": this vault does not hold that key`,
+      `verify-keys: unreadable card ${idAt(1)} tenant ${TENANT} key "lost": invalid JSON`,
+    ]);
+  });
+
+  it('keeps the reason for a failure on one bounded line', async () => {
+    const store = await storeOf(['current']);
+    const wordy = new UnverifiableVault(
+      () => new Error(`first line\r\n\tsecond\u001b line ${'x'.repeat(500)}`),
+    );
+    const { err } = await run(['verify-keys'], store, wordy);
+    expect(err).toEqual([
+      `verify-keys: unreadable card ${idAt(0)} tenant ${TENANT} key "new": ` +
+        `first line second line ${'x'.repeat(177)}`,
+    ]);
+  });
+
+  it('stops once ten cards in a row do not decrypt', async () => {
+    const store = await storeOf(cards(12, 'bad'));
+    const { code, out, err } = await run(['verify-keys'], store, failing);
+    expect(out).toEqual([
+      '{"command":"verify-keys","total":10,"current":0,"previous":10,"unknown":0,"unreadable":10,"unknownKeyIds":[],"stopped":true}',
+    ]);
+    expect(code).toBe(1);
+    expect(err).toHaveLength(11);
+    expect(err[9]).toContain(
+      `verify-keys: unreadable card ${idAt(9)} tenant ${TENANT} key "lost": `,
+    );
+    expect(err[10]).toBe(
+      `verify-keys: stopped after 10 cards in a row failed to decrypt. ${STOP_REASON}`,
+    );
+  });
+
+  it('starts the count again after a card that decrypts', async () => {
+    const store = await storeOf([...cards(9, 'bad'), 'ok', ...cards(9, 'bad')]);
+    const { code, report, err } = await run(['verify-keys'], store, failing);
+    expect(report).toEqual({
+      command: 'verify-keys',
+      total: 19,
+      current: 0,
+      previous: 19,
+      unknown: 0,
+      unreadable: 18,
+      unknownKeyIds: [],
+    });
+    expect(code).toBe(1);
+    expect(err).toHaveLength(18);
+  });
+
+  it('leaves cards of an unknown key out of the count, which they neither add to nor end', async () => {
+    const apart = await storeOf([...cards(5, 'bad'), ...cards(6, 'unknown'), ...cards(4, 'bad')]);
+    const complete = await run(['verify-keys'], apart, failing);
+    expect(complete.report).toEqual({
+      command: 'verify-keys',
+      total: 15,
+      current: 0,
+      previous: 9,
+      unknown: 6,
+      unreadable: 9,
+      unknownKeyIds: ['gone'],
+    });
+
+    const between = await storeOf([...cards(5, 'bad'), 'unknown', ...cards(6, 'bad')]);
+    const stopped = await run(['verify-keys'], between, failing);
+    expect(stopped.report).toEqual({
+      command: 'verify-keys',
+      total: 11,
+      current: 0,
+      previous: 10,
+      unknown: 1,
+      unreadable: 10,
+      unknownKeyIds: ['gone'],
+      stopped: true,
+    });
+    expect(stopped.code).toBe(1);
+  });
 });
 
 describe('admin rewrap-keys', () => {
-  it.fails('moves every stored card to the current key', async () => {
+  it('moves every stored card to the current key', async () => {
     const store = await migratingStore();
-    const { code, report } = await run(['rewrap-keys'], store, current);
+    const { code, report, err } = await run(['rewrap-keys'], store, current);
     expect(report).toEqual({
       command: 'rewrap-keys',
       total: 3,
@@ -100,6 +345,7 @@ describe('admin rewrap-keys', () => {
       failed: 0,
     });
     expect(code).toBe(0);
+    expect(err).toEqual([]);
 
     const after = await run(['verify-keys'], store, currentOnly);
     expect(after.report).toEqual({
@@ -121,35 +367,167 @@ describe('admin rewrap-keys', () => {
     }
   });
 
-  it.fails('leaves a card it cannot read untouched and reports it', async () => {
+  it('leaves a card it cannot read untouched and reports it', async () => {
     const store = await migratingStore();
-    const stuck = await addCard(
-      store,
-      new EnvelopeVaultProvider(new LocalKms('lost', 'lost-secret')),
-    );
-    const stuckRef = (await store.getCardByIdForTenant(TENANT, stuck))?.vaultRef;
+    const stuck = await addCard(store, lostKey);
+    const stuckRef = await storedRef(store, stuck);
+    const { code, out, err } = await run(['rewrap-keys'], store, current);
+    expect(out).toEqual([
+      '{"command":"rewrap-keys","total":4,"rewrapped":2,"current":1,"failed":1}',
+    ]);
+    expect(code).toBe(1);
+    expect(await storedRef(store, stuck)).toBe(stuckRef);
+    expect(err).toEqual([
+      `rewrap-keys: failed card ${stuck} tenant ${TENANT} key "lost": this vault does not hold that key`,
+    ]);
+  });
+
+  it('rewraps every card of a store larger than one page', async () => {
+    const store = await storeOf(cards(450, 'ok'));
     const { code, report } = await run(['rewrap-keys'], store, current);
     expect(report).toEqual({
       command: 'rewrap-keys',
-      total: 4,
-      rewrapped: 2,
-      current: 1,
+      total: 450,
+      rewrapped: 450,
+      current: 0,
+      failed: 0,
+    });
+    expect(code).toBe(0);
+    const after = await run(['verify-keys'], store, currentOnly);
+    expect(after.report).toMatchObject({ total: 450, current: 450, unreadable: 0 });
+  });
+
+  it('keeps the stored reference when the rewrapped one does not verify', async () => {
+    const store = new InMemoryStore();
+    const id = await addCard(store, before);
+    const stored = await storedRef(store, id);
+    // A reference that decrypts for another card only.
+    const elsewhere = await current.store({
+      tenantId: TENANT,
+      classification: 'pan',
+      value: PAN,
+      aad: panAad(TENANT, randomUUID()),
+    });
+    const reason = await messageOf(
+      current.verify({ tenantId: TENANT, vaultRef: elsewhere.vaultRef, aad: panAad(TENANT, id) }),
+    );
+
+    const { code, report, err } = await run(['rewrap-keys'], store, new RewrapsTo(elsewhere));
+    expect(report).toEqual({
+      command: 'rewrap-keys',
+      total: 1,
+      rewrapped: 0,
+      current: 0,
       failed: 1,
     });
     expect(code).toBe(1);
-    expect((await store.getCardByIdForTenant(TENANT, stuck))?.vaultRef).toBe(stuckRef);
+    expect(await storedRef(store, id)).toBe(stored);
+    expect(err).toEqual([`rewrap-keys: failed card ${id} tenant ${TENANT} key "old": ${reason}`]);
+    expect(reason).not.toBe('no failure');
+  });
+
+  it('keeps a reference that changed between the listing and the swap', async () => {
+    const store = new RacingStore();
+    const id = await addCard(store, before);
+    const concurrent = (await current.rewrap(await storedRef(store, id))).vaultRef;
+    store.concurrent.set(id, concurrent);
+
+    const { code, report, err } = await run(['rewrap-keys'], store, current);
+    expect(report).toEqual({
+      command: 'rewrap-keys',
+      total: 1,
+      rewrapped: 0,
+      current: 0,
+      failed: 1,
+    });
+    expect(code).toBe(1);
+    expect(await storedRef(store, id)).toBe(concurrent);
+    expect(err).toEqual([
+      `rewrap-keys: failed card ${id} tenant ${TENANT} key "old": the stored reference changed during the run`,
+    ]);
+  });
+
+  it('stops once ten cards in a row do not rewrap', async () => {
+    const store = await storeOf(cards(12, 'bad'));
+    const stored = await store.listCardVaultRefs(null, 20);
+    const { code, out, err } = await run(['rewrap-keys'], store, failing);
+    expect(out).toEqual([
+      '{"command":"rewrap-keys","total":10,"rewrapped":0,"current":0,"failed":10,"stopped":true}',
+    ]);
+    expect(code).toBe(1);
+    expect(err).toHaveLength(11);
+    expect(err[9]).toContain(`rewrap-keys: failed card ${idAt(9)} tenant ${TENANT} key "lost": `);
+    expect(err[10]).toBe(
+      `rewrap-keys: stopped after 10 cards in a row failed to rewrap. ${STOP_REASON}`,
+    );
+    expect(await store.listCardVaultRefs(null, 20)).toEqual(stored);
+  });
+
+  it('starts the count again after a card that rewraps', async () => {
+    const store = await storeOf([...cards(9, 'bad'), 'ok', ...cards(9, 'bad')]);
+    const { code, report } = await run(['rewrap-keys'], store, failing);
+    expect(report).toEqual({
+      command: 'rewrap-keys',
+      total: 19,
+      rewrapped: 1,
+      current: 0,
+      failed: 18,
+    });
+    expect(code).toBe(1);
+  });
+
+  it('leaves cards that need no key service out of the count, which they neither add to nor end', async () => {
+    const store = await storeOf([
+      ...cards(5, 'bad'),
+      'current',
+      'unknown',
+      ...cards(5, 'bad'),
+      'ok',
+    ]);
+    const { code, report } = await run(['rewrap-keys'], store, failing);
+    expect(report).toEqual({
+      command: 'rewrap-keys',
+      total: 12,
+      rewrapped: 0,
+      current: 1,
+      failed: 11,
+      stopped: true,
+    });
+    expect(code).toBe(1);
+  });
+
+  it('does not take a lost swap for a key service that fails', async () => {
+    const store = await fill(new RacingStore(), [...cards(9, 'bad'), 'ok', ...cards(9, 'bad')]);
+    store.concurrent.set(idAt(9), (await current.rewrap(await storedRef(store, idAt(9)))).vaultRef);
+    const { code, report } = await run(['rewrap-keys'], store, failing);
+    expect(report).toEqual({
+      command: 'rewrap-keys',
+      total: 19,
+      rewrapped: 0,
+      current: 0,
+      failed: 19,
+    });
+    expect(code).toBe(1);
   });
 });
 
 describe('admin', () => {
-  it.fails('rejects a command it does not know', async () => {
-    const lines: string[] = [];
-    const code = await runAdmin(['drop-everything'], {
-      store: new InMemoryStore(),
-      vault: current,
-      out: (line) => lines.push(line),
-    });
-    expect(code).toBe(2);
-    expect(lines.join('\n')).toContain('verify-keys');
+  it('rejects a command it does not know', async () => {
+    for (const args of [['drop-everything'], []]) {
+      const { code, out, err } = await run(args, new InMemoryStore(), current);
+      expect(code).toBe(2);
+      expect(err).toEqual(['usage: node dist/admin.js <verify-keys|rewrap-keys>']);
+      expect(out).toEqual([]);
+    }
+  });
+
+  it('refuses a vault provider whose references it cannot rewrap', async () => {
+    const opaque = new ProviderBackedVault({ baseUrl: 'https://vault.example', token: 'token' });
+    for (const command of ['verify-keys', 'rewrap-keys']) {
+      const { code, out, err } = await run([command], await migratingStore(), opaque);
+      expect(code).toBe(2);
+      expect(err).toEqual([`${command} needs LOCKBOX_VAULT_PROVIDER=envelope`]);
+      expect(out).toEqual([]);
+    }
   });
 });

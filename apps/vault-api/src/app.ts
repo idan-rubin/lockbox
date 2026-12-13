@@ -31,6 +31,7 @@ import { VaultService } from './service.js';
 import { InMemoryStore } from './store/memory.js';
 import type { Store } from './store/types.js';
 import { createVaultProvider } from './vault/factory.js';
+import { assertCardKeysConfigured } from './vault/key-check.js';
 
 export interface BuildAppOptions {
   config: Config;
@@ -89,6 +90,7 @@ export async function buildApp(options: BuildAppOptions) {
   const cvv = options.cvv ?? new InMemoryCvvStore();
   const clock = options.clock ?? systemClock;
   const vault = createVaultProvider(config);
+  const keyCheck = await assertCardKeysConfigured(store, vault);
   const sessions = new SessionSigner(
     config.LOCKBOX_SESSION_SECRET ?? randomBytes(32).toString('hex'),
   );
@@ -101,6 +103,12 @@ export async function buildApp(options: BuildAppOptions) {
   }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+  if (keyCheck.unparseable > 0) {
+    app.log.warn(
+      { cards: keyCheck.unparseable },
+      'stored card references that do not parse were left out of the key check',
+    );
+  }
 
   const audit = new LoggingAuditStore(options.audit ?? new InMemoryAuditStore(), app.log);
   const service = new VaultService({

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import { apiKeys, cards, mandates, revealTokens } from '../db/schema.js';
 import type {
@@ -118,17 +118,27 @@ export class PostgresStore implements Store {
     return updated.length > 0;
   }
 
-  listCardVaultRefs(_afterId: string | null, _limit: number): Promise<CardVaultRef[]> {
-    return Promise.reject(new Error('not implemented'));
+  async listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]> {
+    return this.db
+      .select({ id: cards.id, tenantId: cards.tenantId, vaultRef: cards.vaultRef })
+      .from(cards)
+      .where(and(ne(cards.vaultRef, ''), afterId === null ? undefined : gt(cards.id, afterId)))
+      .orderBy(asc(cards.id))
+      .limit(limit);
   }
 
-  replaceCardVaultRef(
-    _tenantId: string,
-    _cardId: string,
-    _from: string,
-    _to: string,
+  async replaceCardVaultRef(
+    tenantId: string,
+    cardId: string,
+    from: string,
+    to: string,
   ): Promise<boolean> {
-    return Promise.reject(new Error('not implemented'));
+    const updated = await this.db
+      .update(cards)
+      .set({ vaultRef: to })
+      .where(and(eq(cards.id, cardId), eq(cards.tenantId, tenantId), eq(cards.vaultRef, from)))
+      .returning({ id: cards.id });
+    return updated.length > 0;
   }
 
   async insertMandate(mandate: MandateRecord): Promise<void> {

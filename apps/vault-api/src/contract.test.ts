@@ -11,6 +11,7 @@ import type { Redis } from 'ioredis';
 import RedisMock from 'ioredis-mock';
 import { describe, expect, it } from 'vitest';
 import { InMemoryAuditStore } from './audit/store.js';
+import type { SessionRevocationStore } from './auth/session-revocation.js';
 import {
   buildTestApp,
   makeClock,
@@ -71,11 +72,12 @@ function requestRevealToken(app: TestApp, mandateId: string) {
   });
 }
 
-function reveal(app: TestApp, token: string) {
+function reveal(app: TestApp, token: string, remoteAddress?: string) {
   return app.inject({
     method: 'GET',
     url: '/api/v2/wallet/reveal_card_details',
     headers: { authorization: `Bearer ${token}`, 'x-user-id': USER_ID },
+    remoteAddress,
   });
 }
 
@@ -406,7 +408,7 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
-  it.fails('counts one reveal token against one limit however its header is written', async () => {
+  it('counts one reveal token against one limit however its header is written', async () => {
     const { app } = await buildTestApp();
     for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token');
     const reformatted = await app.inject({
@@ -415,6 +417,16 @@ describe('vault-api contract', () => {
       headers: { authorization: 'bearer   not-a-real-token', 'x-user-id': USER_ID },
     });
     expect(reformatted.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('counts one reveal token separately for each client address', async () => {
+    const { app } = await buildTestApp();
+    for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token', '203.0.113.7');
+    expect((await reveal(app, 'not-a-real-token', '203.0.113.7')).statusCode).toBe(429);
+    const elsewhere = await reveal(app, 'not-a-real-token', '203.0.113.8');
+    expect(elsewhere.statusCode).toBe(401);
+    expect(elsewhere.headers['x-ratelimit-remaining']).toBe('9');
     await app.close();
   });
 
@@ -428,6 +440,28 @@ describe('vault-api contract', () => {
     expect(limited.statusCode).toBe(429);
     await first.app.close();
     await second.app.close();
+    await redis.flushall();
+  });
+
+  // With Redis the two early limiters share one store, so only their key prefixes keep the
+  // 6000 credentialed requests a minute of an address out of its 100 public ones.
+  it('does not charge credentialed requests to the public budget of the same address', async () => {
+    const redis = new RedisMock();
+    const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
+      options: { rateLimitRedis: redis },
+    });
+    const remoteAddress = '203.0.113.9';
+    const mintSession = () =>
+      app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders, remoteAddress });
+    for (let i = 0; i < 99; i++) await mintSession();
+    expect((await mintSession()).statusCode).toBe(200);
+    const unauthenticated = await app.inject({
+      method: 'POST',
+      url: '/api/v2/session/revoke',
+      remoteAddress,
+    });
+    expect(unauthenticated.statusCode).toBe(200);
+    await app.close();
     await redis.flushall();
   });
 
@@ -505,6 +539,24 @@ describe('vault-api contract', () => {
     });
     expect(revoked.statusCode).toBe(200);
     expect((await tokenize(app, {}, sessionHeaders)).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('refuses a session when its revocation status cannot be read', async () => {
+    const revocations: SessionRevocationStore = {
+      revoke: () => Promise.resolve(),
+      isRevoked: () => Promise.reject(new Error('revocation store unavailable')),
+    };
+    const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
+      options: { revocations },
+    });
+    const session = (
+      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+    ).json<CreateSessionResponse>();
+    const refused = await tokenize(app, {}, { 'x-lockbox-session': session.client_token });
+    expect(refused.statusCode).toBe(503);
+    expect(refused.json<ApiError>().error.code).toBe('service_unavailable');
+    expect((await tokenize(app)).statusCode).toBe(200);
     await app.close();
   });
 

@@ -129,7 +129,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
 });
 
 describe.each(impls)('Store vault references: %s', (_name, make) => {
-  it.fails('pages through every stored vault reference and skips shredded cards', async () => {
+  it('pages through every stored vault reference and skips shredded cards', async () => {
     const store = await make();
     const kept = [card(TENANT_A, 'user-1'), card(TENANT_A, 'user-2'), card(TENANT_B, 'user-3')].map(
       (c, i) => ({ ...c, vaultRef: `ref-${i}` }),
@@ -154,7 +154,7 @@ describe.each(impls)('Store vault references: %s', (_name, make) => {
     );
   });
 
-  it.fails('replaces a vault reference only while the stored one still matches', async () => {
+  it('replaces a vault reference only while the stored one still matches', async () => {
     const store = await make();
     const c = { ...card(TENANT_A, 'user-1'), vaultRef: 'old' };
     await store.insertCard(c);

@@ -22,10 +22,16 @@ function createKms(config: Config): Kms {
   return new LocalKms(config.LOCKBOX_KMS_KEY_ID, secret);
 }
 
+// The local key that wrapped cards before a move to another KMS. It only ever unwraps.
+function previousKms(config: Config): Kms[] {
+  if (!config.LOCKBOX_KMS_PREVIOUS_KEY_ID || !config.LOCKBOX_KMS_PREVIOUS_SECRET) return [];
+  return [new LocalKms(config.LOCKBOX_KMS_PREVIOUS_KEY_ID, config.LOCKBOX_KMS_PREVIOUS_SECRET)];
+}
+
 export function createVaultProvider(config: Config): VaultProvider {
   switch (config.LOCKBOX_VAULT_PROVIDER) {
     case 'envelope':
-      return new EnvelopeVaultProvider(createKms(config));
+      return new EnvelopeVaultProvider(createKms(config), previousKms(config));
     case 'provider-backed': {
       if (!config.LOCKBOX_VAULT_URL || !config.LOCKBOX_VAULT_TOKEN) {
         throw new Error('provider-backed vault requires LOCKBOX_VAULT_URL and LOCKBOX_VAULT_TOKEN');

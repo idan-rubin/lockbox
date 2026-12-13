@@ -16,6 +16,7 @@ import {
   authenticateBrowser,
   bearerToken,
   headerString,
+  presentedBearerToken,
   requireUserId,
 } from '../auth/context.js';
 import { hashSecret } from '../auth/keys.js';
@@ -28,7 +29,7 @@ const revealRateLimit = {
 // Counted per presented token and client address, so attempts with one token cannot use up
 // the budget of another.
 function revealRateLimitKey(req: FastifyRequest): string {
-  const presented = headerString(req, 'authorization') ?? '';
+  const presented = presentedBearerToken(req) ?? '';
   return `${hashSecret(presented).slice(0, 32)}:${req.ip}`;
 }
 

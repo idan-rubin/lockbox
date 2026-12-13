@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config.js';
+import { TransitKms } from './crypto/transit-kms.js';
 
 const devKms = { LOCKBOX_KMS_SECRET: 'test-secret' };
 
@@ -102,7 +103,7 @@ describe('loadConfig', () => {
     );
   });
 
-  it.fails('requires the previous key id and secret together', () => {
+  it('requires the previous key id and secret together', () => {
     const base = { NODE_ENV: 'test', ...devKms };
     expect(() => loadConfig({ ...base, LOCKBOX_KMS_PREVIOUS_KEY_ID: 'old' })).toThrow(
       /LOCKBOX_KMS_PREVIOUS_SECRET/,
@@ -112,7 +113,7 @@ describe('loadConfig', () => {
     );
   });
 
-  it.fails('refuses a previous key that shares its id with the current local key', () => {
+  it('refuses a previous key that shares its id with the current local key', () => {
     expect(() =>
       loadConfig({
         NODE_ENV: 'test',
@@ -122,6 +123,71 @@ describe('loadConfig', () => {
         LOCKBOX_KMS_PREVIOUS_SECRET: 'old-secret',
       }),
     ).toThrow(/LOCKBOX_KMS_PREVIOUS_KEY_ID/);
+  });
+
+  it('refuses a previous key that shares its id with the current transit key', () => {
+    const transit = {
+      NODE_ENV: 'test',
+      LOCKBOX_KMS: 'transit',
+      LOCKBOX_TRANSIT_ADDR: 'https://transit.example',
+      LOCKBOX_TRANSIT_TOKEN: 'real-transit-token',
+      LOCKBOX_KMS_PREVIOUS_SECRET: 'old-secret',
+    };
+    expect(() =>
+      loadConfig({ ...transit, LOCKBOX_KMS_PREVIOUS_KEY_ID: 'transit:lockbox' }),
+    ).toThrow('LOCKBOX_KMS_PREVIOUS_KEY_ID must differ from the current key id "transit:lockbox"');
+    const current = new TransitKms({
+      addr: 'https://transit.example',
+      token: 't',
+      keyName: 'cards',
+    });
+    expect(() =>
+      loadConfig({
+        ...transit,
+        LOCKBOX_TRANSIT_KEY_NAME: 'cards',
+        LOCKBOX_KMS_PREVIOUS_KEY_ID: current.keyId,
+      }),
+    ).toThrow(`must differ from the current key id "${current.keyId}"`);
+  });
+
+  it('compares a previous key id with the key in use, not with one that is not', () => {
+    const previous = { LOCKBOX_KMS_PREVIOUS_SECRET: 'old-secret' };
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'test',
+        ...devKms,
+        ...previous,
+        LOCKBOX_KMS_PREVIOUS_KEY_ID: 'transit:lockbox',
+      }),
+    ).not.toThrow();
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'test',
+        LOCKBOX_KMS: 'transit',
+        LOCKBOX_KMS_KEY_ID: 'same',
+        ...previous,
+        LOCKBOX_KMS_PREVIOUS_KEY_ID: 'same',
+      }),
+    ).not.toThrow();
+  });
+
+  it('refuses previous-key settings that the vault provider would ignore', () => {
+    const message =
+      'LOCKBOX_KMS_PREVIOUS_KEY_ID and LOCKBOX_KMS_PREVIOUS_SECRET need ' +
+      'LOCKBOX_VAULT_PROVIDER=envelope';
+    const previous = {
+      LOCKBOX_KMS_PREVIOUS_KEY_ID: 'old',
+      LOCKBOX_KMS_PREVIOUS_SECRET: 'old-secret',
+    };
+    expect(() => loadConfig({ ...prodBase, ...previous })).toThrow(message);
+    expect(() =>
+      loadConfig({ NODE_ENV: 'test', LOCKBOX_VAULT_PROVIDER: 'provider-backed', ...previous }),
+    ).toThrow(message);
+    for (const name of Object.keys(previous)) {
+      expect(() => loadConfig({ ...prodBase, [name]: 'old-value' })).toThrow(
+        `Invalid configuration: ${message}`,
+      );
+    }
   });
 
   it('accepts a previous local key beside transit in production', () => {

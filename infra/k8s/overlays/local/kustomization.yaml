@@ -25,3 +25,4 @@ replicas:
 
 patches:
   - path: vault-api-env.yaml
+  - path: config-hash.yaml

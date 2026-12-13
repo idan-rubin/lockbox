@@ -56,6 +56,18 @@ data through GitHub's [private vulnerability reporting form](https://github.com/
   `LOCKBOX_KMS=transit` (`local` is dev-only).
 - **[code]** The envelope provider encrypts each value with a fresh data key and stores
   the ciphertext together with the KMS-wrapped data key.
+- **[code]** A vault can hold one previous local key beside its KMS
+  (`LOCKBOX_KMS_PREVIOUS_KEY_ID`, `LOCKBOX_KMS_PREVIOUS_SECRET`). It only decrypts.
+- **[code]** Before the vault listens, it wraps and unwraps a throwaway data key with its
+  current key, reads the key id of every stored card, and for each key it holds unwraps the
+  data key of up to three cards that key wrapped. It refuses to start if the round trip
+  fails, if any card names a key it does not hold, or if a key it holds unwraps none of the
+  cards tried for it.
+- **[code]** `node dist/admin.js verify-keys` counts the stored cards by the key that wrapped
+  them and decrypts each one whose key the vault holds. `rewrap-keys` moves cards from the
+  previous key to the current one. `scripts/deploy.sh` removes the previous key only after
+  `verify-keys` shows that no stored card needs it. The procedure is in
+  [the deploy guide](infra/k8s/README.md#production-deploys).
 - **[operational]** Define cryptoperiods and rotate keys on schedule and on suspected
   compromise. Keep existing records decryptable during rotation and verify that all
   retained data keys can be unwrapped before retiring the old wrapping key. If using
@@ -87,6 +99,9 @@ data through GitHub's [private vulnerability reporting form](https://github.com/
 
 ## Monitoring & incident response (PCI-DSS Req 10, 11)
 
+- **[code]** Card reveal attempts are limited to 10 a minute per presented token and client
+  address; every attempt, with or without a valid token, also counts toward the public limit
+  of 100 requests a minute per client address.
 - **[operational]** Alert on anomalous **per-tenant reveal rates** and on
   **authentication-failure** spikes. Export security metrics (reveal volume, auth
   failures, rate-limit hits) to the monitoring stack.

@@ -11,6 +11,8 @@ import { type CvvStore, InMemoryCvvStore } from './cvv/store.js';
 import { InMemoryStore } from './store/memory.js';
 import type { Store } from './store/types.js';
 
+const REDIS_TIMEOUT_MS = 2000;
+
 export interface Backends {
   store: Store;
   cvv: CvvStore;
@@ -56,12 +58,17 @@ export async function createBackends(config: Config): Promise<Backends> {
         import('./cvv/redis.js'),
         import('./auth/session-revocation-redis.js'),
       ]);
-    const client = new IORedis(config.REDIS_URL);
+    // A silent Redis fails each command at the deadline and is reconnected, so requests
+    // error instead of hanging and readiness takes the pod out of rotation.
+    const client = new IORedis(config.REDIS_URL, {
+      commandTimeout: REDIS_TIMEOUT_MS,
+      socketTimeout: REDIS_TIMEOUT_MS,
+    });
     redis = client;
     cvv = new RedisCvvStore(client);
     revocations = new RedisSessionRevocationStore(client);
     disposers.push(async () => {
-      await client.quit();
+      await client.quit().catch(() => client.disconnect());
     });
   } else {
     cvv = new InMemoryCvvStore();

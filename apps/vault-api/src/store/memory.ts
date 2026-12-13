@@ -85,17 +85,27 @@ export class InMemoryStore implements Store {
     return Promise.resolve(true);
   }
 
-  listCardVaultRefs(_afterId: string | null, _limit: number): Promise<CardVaultRef[]> {
-    return Promise.reject(new Error('not implemented'));
+  listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]> {
+    const refs = [...this.cards.values()]
+      .filter((card) => card.vaultRef !== '' && (afterId === null || card.id > afterId))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map(({ id, tenantId, vaultRef }) => ({ id, tenantId, vaultRef }));
+    return Promise.resolve(refs);
   }
 
   replaceCardVaultRef(
-    _tenantId: string,
-    _cardId: string,
-    _from: string,
-    _to: string,
+    tenantId: string,
+    cardId: string,
+    from: string,
+    to: string,
   ): Promise<boolean> {
-    return Promise.reject(new Error('not implemented'));
+    const card = this.cards.get(cardId);
+    if (!card || card.tenantId !== tenantId || card.vaultRef !== from) {
+      return Promise.resolve(false);
+    }
+    card.vaultRef = to;
+    return Promise.resolve(true);
   }
 
   insertMandate(mandate: MandateRecord): Promise<void> {

@@ -32,4 +32,6 @@ export const Errors = {
     new AppError(LockboxErrorCode.Forbidden, 403, message ?? 'Forbidden.'),
   validation: (message?: string) =>
     new AppError(LockboxErrorCode.ValidationError, 400, message ?? 'Validation error.'),
+  unavailable: () =>
+    new AppError(LockboxErrorCode.ServiceUnavailable, 503, 'Service temporarily unavailable.'),
 } as const;

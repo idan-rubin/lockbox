@@ -11,15 +11,17 @@ const pan = {
   aad: 't:c:pan',
 } as const;
 
-function bundle(vaultRef: string): { c: string } {
-  return JSON.parse(Buffer.from(vaultRef, 'base64url').toString('utf8')) as { c: string };
+type Field = 'c' | 'w';
+
+function bundle(vaultRef: string): Record<Field, string> {
+  return JSON.parse(Buffer.from(vaultRef, 'base64url').toString('utf8')) as Record<Field, string>;
 }
 
-function tamper(vaultRef: string): string {
+function tamper(vaultRef: string, field: Field = 'c'): string {
   const tampered = bundle(vaultRef);
-  const ciphertext = Buffer.from(tampered.c, 'base64');
-  ciphertext[0] = (ciphertext[0] ?? 0) ^ 0xff;
-  tampered.c = ciphertext.toString('base64');
+  const bytes = Buffer.from(tampered[field], 'base64');
+  bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+  tampered[field] = bytes.toString('base64');
   return Buffer.from(JSON.stringify(tampered), 'utf8').toString('base64url');
 }
 
@@ -95,13 +97,13 @@ describe('EnvelopeVaultProvider with a previous key', () => {
   const before = new EnvelopeVaultProvider(oldKms);
   const current = new EnvelopeVaultProvider(newKms, [oldKms]);
 
-  it.fails('reveals a record wrapped by the previous key', async () => {
+  it('reveals a record wrapped by the previous key', async () => {
     const { vaultRef } = await before.store(pan);
     const { value } = await current.reveal({ tenantId: 't', vaultRef, aad: pan.aad });
     expect(value).toBe(pan.value);
   });
 
-  it.fails('reports which key wrapped a record', async () => {
+  it('reports which key wrapped a record', async () => {
     const other = new EnvelopeVaultProvider(new LocalKms('other', 'other-secret'));
     const wrappedBy = async (vault: EnvelopeVaultProvider) =>
       current.wrappingKey((await vault.store(pan)).vaultRef);
@@ -111,7 +113,7 @@ describe('EnvelopeVaultProvider with a previous key', () => {
     expect(current.wrappingKey('not-a-reference')).toEqual({ id: null, state: 'unknown' });
   });
 
-  it.fails('verifies a record without returning it', async () => {
+  it('verifies a record without returning it', async () => {
     const { vaultRef } = await before.store(pan);
     await expect(
       current.verify({ tenantId: 't', vaultRef, aad: pan.aad }),
@@ -121,7 +123,7 @@ describe('EnvelopeVaultProvider with a previous key', () => {
     ).rejects.toThrow();
   });
 
-  it.fails('rewraps a record under the current key and leaves its ciphertext alone', async () => {
+  it('rewraps a record under the current key and leaves its ciphertext alone', async () => {
     const old = await before.store(pan);
     const { vaultRef } = await current.rewrap(old.vaultRef);
     expect(bundle(vaultRef).c).toBe(bundle(old.vaultRef).c);
@@ -130,8 +132,136 @@ describe('EnvelopeVaultProvider with a previous key', () => {
     expect(value).toBe(pan.value);
   });
 
-  it.fails('leaves a record already on the current key as it is', async () => {
+  it('leaves a record already on the current key as it is', async () => {
     const { vaultRef } = await current.store(pan);
     expect((await current.rewrap(vaultRef)).vaultRef).toBe(vaultRef);
+  });
+});
+
+describe('EnvelopeVaultProvider.verifyDataKey', () => {
+  const oldKms = new LocalKms('old', 'old-secret');
+  const before = new EnvelopeVaultProvider(oldKms);
+  const current = new EnvelopeVaultProvider(new LocalKms('new', 'new-secret'), [oldKms]);
+
+  it('resolves for records wrapped by the current and by the previous key', async () => {
+    await expect(
+      current.verifyDataKey((await current.store(pan)).vaultRef),
+    ).resolves.toBeUndefined();
+    await expect(
+      current.verifyDataKey((await before.store(pan)).vaultRef),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects when the key has the right name and the wrong secret', async () => {
+    const { vaultRef } = await vault.store(pan);
+    const wrongSecret = new EnvelopeVaultProvider(new LocalKms('test', 'not-the-test-secret'));
+    await expect(wrongSecret.verifyDataKey(vaultRef)).rejects.toThrow();
+    const wrongPrevious = new EnvelopeVaultProvider(new LocalKms('new', 'new-secret'), [
+      new LocalKms('test', 'not-the-test-secret'),
+    ]);
+    await expect(wrongPrevious.verifyDataKey(vaultRef)).rejects.toThrow();
+  });
+
+  it('rejects a record wrapped by a key it does not hold', async () => {
+    const other = new EnvelopeVaultProvider(new LocalKms('other', 'other-secret'));
+    const { vaultRef } = await other.store(pan);
+    await expect(current.verifyDataKey(vaultRef)).rejects.toThrow(/different key/);
+  });
+
+  it('rejects when the wrapped data key is damaged', async () => {
+    const { vaultRef } = await before.store(pan);
+    await expect(current.verifyDataKey(tamper(vaultRef, 'w'))).rejects.toThrow();
+  });
+
+  it('resolves when only the payload is damaged', async () => {
+    const damaged = tamper((await before.store(pan)).vaultRef);
+    await expect(
+      current.verify({ tenantId: 't', vaultRef: damaged, aad: pan.aad }),
+    ).rejects.toThrow();
+    await expect(current.verifyDataKey(damaged)).resolves.toBeUndefined();
+  });
+
+  it('rejects a reference that does not parse', async () => {
+    await expect(current.verifyDataKey('not-a-reference')).rejects.toThrow();
+  });
+
+  it('zeroes the data key it unwrapped', async () => {
+    const unwrapped = Buffer.alloc(32, 7);
+    const kms: Kms = {
+      keyId: 'test',
+      wrap: (plaintext) => Promise.resolve(Buffer.from(plaintext)),
+      unwrap: () => Promise.resolve(unwrapped),
+    };
+    const v = new EnvelopeVaultProvider(kms);
+    await v.verifyDataKey((await v.store(pan)).vaultRef);
+    expect(unwrapped.equals(Buffer.alloc(32))).toBe(true);
+  });
+});
+
+describe('EnvelopeVaultProvider.verifyCurrentKey', () => {
+  const working = new LocalKms('new', 'new-secret');
+
+  it('resolves when the current key unwraps what it wrapped', async () => {
+    await expect(new EnvelopeVaultProvider(working).verifyCurrentKey()).resolves.toBeUndefined();
+  });
+
+  it('wraps a fresh 32-byte data key on every call', async () => {
+    const wrapped: Buffer[] = [];
+    const kms: Kms = {
+      keyId: 'new',
+      wrap: (plaintext) => {
+        wrapped.push(Buffer.from(plaintext));
+        return Promise.resolve(Buffer.from(plaintext));
+      },
+      unwrap: (data) => Promise.resolve(Buffer.from(data)),
+    };
+    const v = new EnvelopeVaultProvider(kms);
+    await v.verifyCurrentKey();
+    await v.verifyCurrentKey();
+    expect(wrapped.map((key) => key.length)).toEqual([32, 32]);
+    expect(wrapped[0]?.equals(wrapped[1] ?? Buffer.alloc(0))).toBe(false);
+  });
+
+  it('rejects when the KMS cannot unwrap what it wrapped', async () => {
+    const kms: Kms = {
+      keyId: 'new',
+      wrap: (plaintext) => working.wrap(plaintext),
+      unwrap: () => Promise.reject(new Error('transit decrypt failed (403)')),
+    };
+    await expect(new EnvelopeVaultProvider(kms).verifyCurrentKey()).rejects.toThrow(
+      /transit decrypt failed/,
+    );
+  });
+
+  it('rejects when the KMS cannot wrap', async () => {
+    const kms: Kms = {
+      keyId: 'new',
+      wrap: () => Promise.reject(new Error('transit encrypt failed (403)')),
+      unwrap: (wrapped) => working.unwrap(wrapped),
+    };
+    await expect(new EnvelopeVaultProvider(kms).verifyCurrentKey()).rejects.toThrow(
+      /transit encrypt failed/,
+    );
+  });
+
+  it('rejects when the KMS returns other bytes than it wrapped', async () => {
+    const kms: Kms = {
+      keyId: 'new',
+      wrap: (plaintext) => working.wrap(plaintext),
+      unwrap: () => Promise.resolve(Buffer.alloc(32, 1)),
+    };
+    await expect(new EnvelopeVaultProvider(kms).verifyCurrentKey()).rejects.toThrow(
+      /did not return the data key/,
+    );
+  });
+
+  it('checks the current key only, not a previous one', async () => {
+    const broken: Kms = {
+      keyId: 'new',
+      wrap: (plaintext) => working.wrap(plaintext),
+      unwrap: () => Promise.reject(new Error('transit decrypt failed (403)')),
+    };
+    const v = new EnvelopeVaultProvider(broken, [new LocalKms('old', 'old-secret')]);
+    await expect(v.verifyCurrentKey()).rejects.toThrow(/transit decrypt failed/);
   });
 });

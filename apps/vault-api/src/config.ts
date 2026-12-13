@@ -199,6 +199,29 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
     }
   }
+  const previousKeyId = config.LOCKBOX_KMS_PREVIOUS_KEY_ID;
+  const previousSecret = config.LOCKBOX_KMS_PREVIOUS_SECRET;
+  // The id the envelope vault looks keys up by. A previous key of the same id is never used.
+  const currentKeyId =
+    config.LOCKBOX_KMS === 'transit'
+      ? `transit:${config.LOCKBOX_TRANSIT_KEY_NAME}`
+      : config.LOCKBOX_KMS_KEY_ID;
+  if ((previousKeyId || previousSecret) && config.LOCKBOX_VAULT_PROVIDER !== 'envelope') {
+    problems.push(
+      'LOCKBOX_KMS_PREVIOUS_KEY_ID and LOCKBOX_KMS_PREVIOUS_SECRET need ' +
+        'LOCKBOX_VAULT_PROVIDER=envelope (no other vault provider reads them)',
+    );
+  } else if (Boolean(previousKeyId) !== Boolean(previousSecret)) {
+    problems.push(
+      'LOCKBOX_KMS_PREVIOUS_KEY_ID and LOCKBOX_KMS_PREVIOUS_SECRET must be set together',
+    );
+  } else if (previousKeyId === currentKeyId) {
+    problems.push(
+      config.LOCKBOX_KMS === 'transit'
+        ? `LOCKBOX_KMS_PREVIOUS_KEY_ID must differ from the current key id "${currentKeyId}"`
+        : 'LOCKBOX_KMS_PREVIOUS_KEY_ID must differ from LOCKBOX_KMS_KEY_ID',
+    );
+  }
   if (problems.length > 0) {
     throw new Error(`Invalid configuration: ${problems.join('; ')}`);
   }

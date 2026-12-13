@@ -5,7 +5,7 @@ import { EnvelopeVaultProvider } from './envelope.js';
 import { createVaultProvider } from './factory.js';
 
 describe('createVaultProvider', () => {
-  it.fails('reads records wrapped by the configured previous key', async () => {
+  it('reads records wrapped by the configured previous key', async () => {
     const pan = {
       tenantId: 't',
       classification: 'pan',

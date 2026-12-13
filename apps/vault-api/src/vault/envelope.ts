@@ -56,7 +56,8 @@ export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
 
   constructor(
     private readonly kms: Kms,
-    _previous: readonly Kms[] = [],
+    /** Keys that wrapped earlier records. They only unwrap; new records use `kms`. */
+    private readonly previous: readonly Kms[] = [],
   ) {}
 
   async store(input: StoreInput): Promise<{ vaultRef: string }> {
@@ -85,33 +86,65 @@ export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
   }
 
   async reveal(input: RevealInput): Promise<{ value: string }> {
-    if (!input.aad) throw new Error('AAD is required for envelope decryption');
-    const bundle = deserialize(input.vaultRef);
+    return { value: (await this.open(input)).toString('utf8') };
+  }
+
+  wrappingKey(vaultRef: string): WrappingKey {
+    let id: unknown;
+    try {
+      id = deserialize(vaultRef).k;
+    } catch {
+      return { id: null, state: 'unknown' };
+    }
+    if (typeof id !== 'string') return { id: null, state: 'unknown' };
+    if (id === this.kms.keyId) return { id, state: 'current' };
+    return { id, state: this.previous.some((kms) => kms.keyId === id) ? 'previous' : 'unknown' };
+  }
+
+  async verify(input: RevealInput): Promise<void> {
+    (await this.open(input)).fill(0);
+  }
+
+  async verifyCurrentKey(): Promise<void> {
+    const dek = randomBytes(32);
+    const unwrapped = await this.kms.unwrap(await this.kms.wrap(dek));
+    if (!unwrapped.equals(dek)) {
+      throw new Error('The current key did not return the data key it wrapped');
+    }
+  }
+
+  async verifyDataKey(vaultRef: string): Promise<void> {
+    (await this.unwrapDek(deserialize(vaultRef))).fill(0);
+  }
+
+  async rewrap(vaultRef: string): Promise<{ vaultRef: string }> {
+    const bundle = deserialize(vaultRef);
+    if (bundle.k === this.kms.keyId) return { vaultRef };
+    const dek = await this.unwrapDek(bundle);
+    const wrappedDek = await this.kms.wrap(dek);
+    return {
+      vaultRef: serialize({ ...bundle, k: this.kms.keyId, w: wrappedDek.toString('base64') }),
+    };
+  }
+
+  private async unwrapDek(bundle: Bundle): Promise<Buffer> {
     if (bundle.v !== VERSION) throw new Error(`Unsupported vault bundle version ${bundle.v}`);
-    if (bundle.k !== this.kms.keyId) throw new Error('Vault bundle was wrapped by a different key');
-    const dek = await this.kms.unwrap(Buffer.from(bundle.w, 'base64'));
+    const kms = [this.kms, ...this.previous].find((candidate) => candidate.keyId === bundle.k);
+    if (!kms) throw new Error('Vault bundle was wrapped by a different key');
+    const dek = await kms.unwrap(Buffer.from(bundle.w, 'base64'));
     // AES-256 needs a 32-byte key; fail clearly instead of an opaque OpenSSL error.
     if (dek.length !== 32) throw new Error('Unwrapped DEK has an unexpected length');
+    return dek;
+  }
+
+  private async open(input: RevealInput): Promise<Buffer> {
+    if (!input.aad) throw new Error('AAD is required for envelope decryption');
+    const bundle = deserialize(input.vaultRef);
+    const dek = await this.unwrapDek(bundle);
     const decipher = createDecipheriv('aes-256-gcm', dek, Buffer.from(bundle.i, 'base64'));
     decipher.setAAD(Buffer.from(input.aad, 'utf8'));
     decipher.setAuthTag(Buffer.from(bundle.t, 'base64'));
-    const plaintext = Buffer.concat([
-      decipher.update(Buffer.from(bundle.c, 'base64')),
-      decipher.final(),
-    ]);
-    return { value: plaintext.toString('utf8') };
-  }
-
-  wrappingKey(_vaultRef: string): WrappingKey {
-    throw new Error('not implemented');
-  }
-
-  verify(_input: RevealInput): Promise<void> {
-    return Promise.reject(new Error('not implemented'));
-  }
-
-  rewrap(_vaultRef: string): Promise<{ vaultRef: string }> {
-    return Promise.reject(new Error('not implemented'));
+    return Buffer.concat([decipher.update(Buffer.from(bundle.c, 'base64')), decipher.final()]);
   }
 
   delete(_input: DeleteInput): Promise<void> {
