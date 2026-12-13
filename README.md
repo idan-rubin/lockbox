@@ -3,6 +3,7 @@
 <p align="center">
   <a href="#quickstart">Try it</a> ·
   <a href="#integration">Integrate</a> ·
+  <a href="API.md">API</a> ·
   <a href="#deployment">Deploy</a> ·
   <a href="#security">Security</a>
 </p>
@@ -81,20 +82,22 @@ See the [upgrade steps](infra/k8s/README.md#switch-to-the-v1-api).
 
 ### Connect your backend
 
-Use the [HTTP API](apps/vault-api/src/routes/public-v1.ts) from any backend language.
-Each tenant needs a [server-side secret key](infra/k8s/README.md#commands-in-the-vault-pod).
+The [HTTP API reference](API.md) covers all six public endpoints and five hosted-fields
+routes. Give each tenant a [server-side secret key](infra/k8s/README.md#commands-in-the-vault-pod).
 
-| Backend action          | Vault endpoint                                  |
-| ----------------------- | ----------------------------------------------- |
-| Start a browser session | `POST /api/v1/session`                          |
-| Create a mandate        | `POST /api/v1/mandate/create`                   |
-| Request a reveal token  | `POST /api/v1/wallet/request_card_reveal_token` |
-| Redeem the token        | `GET /api/v1/wallet/reveal_card_details`        |
+| Action                  | Endpoint                                        | Authentication    |
+| ----------------------- | ----------------------------------------------- | ----------------- |
+| Start a browser session | `POST /api/v1/session`                          | Server            |
+| List saved cards        | `GET /api/v1/wallet/payment-methods`            | Server or session |
+| Create a mandate        | `POST /api/v1/mandate/create`                   | Server            |
+| Request a reveal token  | `POST /api/v1/wallet/request_card_reveal_token` | Server            |
+| Redeem the token        | `GET /api/v1/wallet/reveal_card_details`        | Reveal token      |
+| End a session           | `POST /api/v1/session/revoke`                   | Session           |
 
-Send the authenticated customer's ID in `x-user-id` on all four requests. The three
-POST requests take the tenant key in `x-api-key`. The GET request takes the reveal
-token in `Authorization: Bearer <token>`. See the [request and response schemas](packages/types/src/api.ts)
-and [working example](e2e/tests/round-trip.spec.ts).
+For server calls, send the tenant key in `x-api-key` and the authenticated customer's ID
+in `x-user-id`. For session calls, send the client token in `x-lockbox-session`. To redeem
+a reveal token, send `Authorization: Bearer <token>` and the same `x-user-id`.
+See the [checkout example](e2e/tests/round-trip.spec.ts).
 
 ### Embed the React form
 

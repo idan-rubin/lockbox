@@ -28,6 +28,8 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 
 ## Trust model
 
+See the [API reference](API.md#authentication) for the headers each route accepts.
+
 - **[code]** A tenant's secret key is enough to reach that tenant's stored cards. With it a
   caller can mint a session for any of the tenant's users, submit a CVV with that session,
   declare a mandate and request the reveal token. The CVV step and the mandate are therefore

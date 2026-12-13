@@ -43,7 +43,8 @@ before changing a running vault.
 ### Switch to the v1 API
 
 When upgrading from 0.1.x, replace `/api/v2/` with `/api/v1/` in backend calls, proxies,
-and smoke tests. Build your frontend with wallet SDK 0.2.0. Keep the vault base URL
+and smoke tests. Check all six [public routes](../../API.md#public-api). Build your
+frontend with wallet SDK 0.2.0. Keep the vault base URL
 and `/api/iframe/` paths unchanged. The path change requires no data migration.
 
 Pause new checkouts and let in-flight requests finish. Deploy both images and all
