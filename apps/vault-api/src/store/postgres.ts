@@ -18,7 +18,7 @@ function tenantStatus(status: string): TenantStatus {
   return status === 'active' ? 'active' : 'suspended';
 }
 
-function apiKeyRecord(key: typeof apiKeys.$inferSelect, status: string | null): ApiKeyRecord {
+function withTenantStatus(key: typeof apiKeys.$inferSelect, status: string | null): ApiKeyRecord {
   return {
     id: key.id,
     tenantId: key.tenantId,
@@ -53,20 +53,20 @@ export class PostgresStore implements Store {
   async findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
     const rows = await this.apiKeysWithTenant().where(eq(apiKeys.keyHash, keyHash)).limit(1);
     const row = rows[0];
-    return row ? apiKeyRecord(row.key, row.status) : null;
+    return row ? withTenantStatus(row.key, row.status) : null;
   }
 
   async findApiKeyById(id: string): Promise<ApiKeyRecord | null> {
     const rows = await this.apiKeysWithTenant().where(eq(apiKeys.id, id)).limit(1);
     const row = rows[0];
-    return row ? apiKeyRecord(row.key, row.status) : null;
+    return row ? withTenantStatus(row.key, row.status) : null;
   }
 
   async listApiKeys(tenantId: string): Promise<ApiKeyRecord[]> {
     const rows = await this.apiKeysWithTenant()
       .where(eq(apiKeys.tenantId, tenantId))
       .orderBy(asc(apiKeys.createdAt), asc(apiKeys.id));
-    return rows.map((row) => apiKeyRecord(row.key, row.status));
+    return rows.map((row) => withTenantStatus(row.key, row.status));
   }
 
   async insertApiKey(key: NewApiKey): Promise<void> {

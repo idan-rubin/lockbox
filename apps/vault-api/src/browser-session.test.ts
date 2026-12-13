@@ -157,10 +157,19 @@ describe('a session token over HTTP', () => {
       headers: { 'x-lockbox-session': token },
     });
 
-  it('names the key that minted it', async () => {
+  it('carries only public identifiers and session claims in the signed payload', async () => {
     const { app, sessions, clock } = await buildTestApp();
     const res = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
     const token = res.json<CreateSessionResponse>().client_token;
+    const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
+    expect(JSON.parse(payload)).toEqual({
+      t: TENANT_ID,
+      u: USER_ID,
+      k: SECRET_KEY_ID,
+      e: expect.any(Number) as number,
+      i: expect.any(Number) as number,
+      j: expect.any(String) as string,
+    });
     expect(sessions.verify(token, clock.now())).toMatchObject({
       tenantId: TENANT_ID,
       userId: USER_ID,

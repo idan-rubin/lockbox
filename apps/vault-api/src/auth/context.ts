@@ -64,11 +64,15 @@ function requireActiveTenant(key: ApiKeyRecord): void {
   }
 }
 
+// Only the public identifiers leave credential validation. Neither a stored key hash
+// nor the credential itself belongs in the request cache or a signed browser session.
+type KeyIdentity = Pick<AuthContext, 'tenantId' | 'keyId'>;
+
 async function presentedSecretKey(
   req: FastifyRequest,
   store: Store,
   now: Date,
-): Promise<ApiKeyRecord | null> {
+): Promise<KeyIdentity | null> {
   const presented = headerString(req, LockboxHeaders.ApiKey);
   if (!presented) return null;
   const presentedHash = hashSecret(presented);
@@ -82,11 +86,15 @@ async function presentedSecretKey(
     throw invalidApiKey('source_not_allowed');
   }
   requireActiveTenant(record);
-  return record;
+  return { tenantId: record.tenantId, keyId: record.id };
 }
 
-function authenticatedKey(req: FastifyRequest, key: ApiKeyRecord, userId: string): AuthContext {
-  const auth = { credential: 'api-key', tenantId: key.tenantId, userId, keyId: key.id } as const;
+function authenticatedKey(
+  req: FastifyRequest,
+  { tenantId, keyId }: KeyIdentity,
+  userId: string,
+): AuthContext {
+  const auth = { credential: 'api-key', tenantId, userId, keyId } as const;
   verifiedRequests.set(req, auth);
   return auth;
 }
@@ -139,6 +147,7 @@ async function presentedSession(
   if (
     !key ||
     key.kind !== 'secret' ||
+    key.id !== claims.keyId ||
     key.tenantId !== claims.tenantId ||
     keyRefusal(key, now) !== null
   ) {
@@ -149,7 +158,7 @@ async function presentedSession(
     credential: 'session',
     tenantId: claims.tenantId,
     userId: claims.userId,
-    keyId: key.id,
+    keyId: claims.keyId,
     sessionId: claims.jti,
     expiresAt: claims.expiresAt,
   } as const;

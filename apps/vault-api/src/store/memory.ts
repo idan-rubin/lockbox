@@ -25,19 +25,19 @@ export class InMemoryStore implements Store {
 
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
     const key = this.apiKeys.get(keyHash);
-    return Promise.resolve(key ? this.apiKeyRecord(key) : null);
+    return Promise.resolve(key ? this.withTenantStatus(key) : null);
   }
 
   findApiKeyById(id: string): Promise<ApiKeyRecord | null> {
     const key = this.storedApiKey(id);
-    return Promise.resolve(key ? this.apiKeyRecord(key) : null);
+    return Promise.resolve(key ? this.withTenantStatus(key) : null);
   }
 
   listApiKeys(tenantId: string): Promise<ApiKeyRecord[]> {
     const keys = [...this.apiKeys.values()]
       .filter((key) => key.tenantId === tenantId)
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
-      .map((key) => this.apiKeyRecord(key));
+      .map((key) => this.withTenantStatus(key));
     return Promise.resolve(keys);
   }
 
@@ -97,7 +97,7 @@ export class InMemoryStore implements Store {
     return [...this.apiKeys.values()].find((key) => key.id === id);
   }
 
-  private apiKeyRecord(key: StoredApiKey): ApiKeyRecord {
+  private withTenantStatus(key: StoredApiKey): ApiKeyRecord {
     return {
       ...key,
       allowedCidrs: key.allowedCidrs ? [...key.allowedCidrs] : null,

@@ -216,7 +216,9 @@ async function storeNewSecretKey(
   { store, now }: KeyCommandDeps,
   like: { tenantId: string; mode: KeyMode; allowedCidrs: string[] | null },
 ): Promise<NewSecretKey> {
-  const key = `sk_${like.mode}_${randomBytes(32).toString('base64url')}`;
+  // A rotation inherits the mode, but no bytes of the old credential.
+  const prefix = like.mode === 'live' ? 'sk_live_' : 'sk_test_';
+  const key = prefix + randomBytes(32).toString('base64url');
   const id = randomUUID();
   await store.insertApiKey({
     id,
