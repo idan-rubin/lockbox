@@ -81,7 +81,7 @@ describe('a secret API key over HTTP', () => {
   it('refuses a revoked key on the server-to-server endpoints as well', async () => {
     const { app, store, audit, clock } = await testApp();
     await store.revokeApiKey(SECRET_KEY_ID, clock.now());
-    const res = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
+    const res = await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders });
     expect(answer(res)).toEqual({ status: 401, body: INVALID_API_KEY });
     expect(failureReasons(audit)).toEqual(['revoked_api_key']);
     await app.close();
@@ -155,7 +155,7 @@ describe('a secret API key over HTTP', () => {
     const { app, store, audit } = await testApp();
     expect(await store.setTenantStatus(TENANT_ID, 'suspended')).toBe(true);
     expect(answer(await listCards(app))).toEqual({ status: 403, body: TENANT_NOT_ACTIVE });
-    const minted = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
+    const minted = await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders });
     expect(answer(minted)).toEqual({ status: 403, body: TENANT_NOT_ACTIVE });
     expect(failureReasons(audit)).toEqual(['tenant_not_active', 'tenant_not_active']);
 
@@ -330,7 +330,7 @@ describe('a session over HTTP, after its key or tenant changed', () => {
     });
     const minted = await app.inject({
       method: 'POST',
-      url: '/api/v2/session',
+      url: '/api/v1/session',
       headers: { 'x-api-key': key, 'x-user-id': USER_ID },
       remoteAddress: '203.0.113.9',
     });
@@ -460,7 +460,7 @@ describe('authentication of one request', () => {
     expect(cvv.statusCode).toBe(404);
     expect({ byHash: store.byHash, byId: store.byId }).toEqual({ byHash: 1, byId: 2 });
 
-    const minted = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
+    const minted = await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders });
     expect(minted.statusCode).toBe(200);
     expect({ byHash: store.byHash, byId: store.byId }).toEqual({ byHash: 2, byId: 2 });
     await app.close();

@@ -3,6 +3,7 @@
 <p align="center">
   <a href="#quickstart">Try it</a> ·
   <a href="#integration">Integrate</a> ·
+  <a href="API.md">API</a> ·
   <a href="#deployment">Deploy</a> ·
   <a href="#security">Security</a>
 </p>
@@ -74,22 +75,30 @@ Keep the card number, CVV, and reveal token out of agent prompts, tool results, 
 
 ## Integration
 
+Upgrading from 0.1.x? Lockbox 0.2.0 moves all six public endpoints from `/api/v2` to
+`/api/v1`. Update your backend and wallet SDK together with the vault. The old paths
+return 404. Request bodies, response fields and `/api/iframe` routes stay the same.
+**The 0.1.0 PostgreSQL schema cannot be upgraded in place.** Follow the
+[upgrade steps](infra/k8s/README.md#switch-to-the-v1-api) before deploying.
+
 ### Connect your backend
 
-Use the [HTTP API](apps/vault-api/src/routes/public-v2.ts) from any backend language.
-Each tenant needs a [server-side secret key](infra/k8s/README.md#commands-in-the-vault-pod).
+The [HTTP API reference](API.md) covers all six public endpoints and five hosted-fields
+routes. Give each tenant a [server-side secret key](infra/k8s/README.md#commands-in-the-vault-pod).
 
-| Backend action          | Vault endpoint                                  |
-| ----------------------- | ----------------------------------------------- |
-| Start a browser session | `POST /api/v2/session`                          |
-| Create a mandate        | `POST /api/v2/mandate/create`                   |
-| Request a reveal token  | `POST /api/v2/wallet/request_card_reveal_token` |
-| Redeem the token        | `GET /api/v2/wallet/reveal_card_details`        |
+| Action                  | Endpoint                                        | Authentication    |
+| ----------------------- | ----------------------------------------------- | ----------------- |
+| Start a browser session | `POST /api/v1/session`                          | Server            |
+| List saved cards        | `GET /api/v1/wallet/payment-methods`            | Server or session |
+| Create a mandate        | `POST /api/v1/mandate/create`                   | Server            |
+| Request a reveal token  | `POST /api/v1/wallet/request_card_reveal_token` | Server            |
+| Redeem the token        | `GET /api/v1/wallet/reveal_card_details`        | Reveal token      |
+| End a session           | `POST /api/v1/session/revoke`                   | Session           |
 
-Send the authenticated customer's ID in `x-user-id` on all four requests. The three
-POST requests take the tenant key in `x-api-key`. The GET request takes the reveal
-token in `Authorization: Bearer <token>`. See the [request and response schemas](packages/types/src/api.ts)
-and [working example](e2e/tests/round-trip.spec.ts).
+For server calls, send the tenant key in `x-api-key` and the authenticated customer's ID
+in `x-user-id`. For session calls, send the client token in `x-lockbox-session`. To redeem
+a reveal token, send `Authorization: Bearer <token>` and the same `x-user-id`.
+See the [checkout example](e2e/tests/round-trip.spec.ts).
 
 ### Embed the React form
 
@@ -100,7 +109,7 @@ Choose a stable, opaque user ID for each customer. Keep personal details, paymen
 and credentials out of the ID.
 
 Implement `POST /checkout/session` in your application. Derive the user ID from the
-signed-in customer, call the vault's `POST /api/v2/session` on the server, and return
+signed-in customer, call the vault's `POST /api/v1/session` on the server, and return
 `{"client_token":"…"}` to the browser. Replace the example origins with your own.
 
 ```tsx
@@ -144,7 +153,7 @@ different environments.
   envelope encryption. Configure trusted proxies, network policies, and dedicated HTTPS
   origins before rollout.
 - **Database setup** — Start with an empty PostgreSQL database. The vault creates its
-  schema on first start. Earlier development schemas have no in-place upgrade path.
+  schema on first start. Version 0.1.0 and earlier schemas have no in-place upgrade path.
   Preserve any data you need before switching databases.
 - **Operations** — Review [key rotation](infra/k8s/README.md#commands-in-the-vault-pod),
   [retention](SECURITY.md#data-retention--purge-pci-dss-req-3), and

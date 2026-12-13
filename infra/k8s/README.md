@@ -20,7 +20,7 @@ while read -r image; do docker pull "$image"; done < images.txt
 ```
 
 To load images offline, download `SHA256SUMS` and both `.tar.gz` files for your platform
-into an empty directory. This Linux example uses version 0.1.0 on AMD64. Set
+into an empty directory. This Linux example uses version 0.2.0 on AMD64. Set
 `arch=arm64` for ARM64.
 
 ```bash
@@ -28,17 +28,37 @@ into an empty directory. This Linux example uses version 0.1.0 on AMD64. Set
   set -e
   arch=amd64
   for service in vault-api hosted-fields; do
-    archive="lockbox-${service}-0.1.0-linux-${arch}.tar.gz"
+    archive="lockbox-${service}-0.2.0-linux-${arch}.tar.gz"
     awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check -
     docker load --input "$archive"
   done
 )
 ```
 
-Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.1.0-<arch>`.
-The registry also provides the version tag `:0.1.0` for both platforms.
+Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.2.0-<arch>`.
+The registry also provides the version tag `:0.2.0` for both platforms.
 Pin the digests in `images.txt` for production. Follow the [upgrade checklist](#before-the-first-deploy-over-a-vault-that-already-stores-cards)
 before changing a running vault.
+
+### Switch to the v1 API
+
+**Do not point the 0.2.0 vault at a 0.1.0 database.** The new PostgreSQL schema
+requires `reveal_tokens.key_id` and has no in-place upgrade from 0.1.0. Preserve
+the old database and its encryption keys. If you need existing data, plan and
+verify a separate transfer before switching. For a fresh start, provision an
+empty database and issue new tenant keys after initialization.
+
+Replace `/api/v2/` with `/api/v1/` in backend calls, proxies and smoke tests.
+Check all six [public routes](../../API.md#public-api). Build your frontend with
+wallet SDK 0.2.0. Keep the vault base URL and `/api/iframe/` paths unchanged.
+
+Pause new checkouts and let in-flight requests finish. Follow the steps to
+[stop the vault](#when-to-stop-the-vault) before changing databases. Switch
+both images and all clients together. Mismatched versions return 404 on public
+API calls. Reload open checkout pages, then verify session creation, saved-card
+listing and session revocation before resuming traffic. A rollback requires the
+matching clients, images, database and keys. Reconcile any writes made after
+the switch before returning to the original database.
 
 ### Configure hosted fields
 
@@ -52,7 +72,7 @@ docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec \
   --cap-drop=ALL --security-opt=no-new-privileges -p 127.0.0.1:5173:8080 \
   -e VITE_VAULT_API_URL=https://api.lockbox.example \
   -e VITE_ALLOWED_ORIGINS=https://app.example \
-  ghcr.io/idan-rubin/lockbox/hosted-fields:0.1.0
+  ghcr.io/idan-rubin/lockbox/hosted-fields:0.2.0
 ```
 
 Use the image reference loaded from the archive if working offline. Set the vault's
@@ -459,7 +479,7 @@ or restore the previous settings and scale it back up.
 ### Before the first deploy over a vault that already stores cards
 
 This checklist applies to an existing vault on the current database schema. If you have
-cards in a pre-release database without `reveal_tokens.key_id`, stop here. Keep that database
+cards in a 0.1.0 or earlier database without `reveal_tokens.key_id`, stop here. Keep that database
 and its encryption keys until you have a separate data transfer plan.
 
 **Do not deploy this release to production before you have done this section.** The

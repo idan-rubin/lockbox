@@ -62,7 +62,7 @@ describe('a fresh vault database and the next startup', () => {
     const { app } = await buildApp({ config: testConfig(), store, clock: makeClock().now });
     const res = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/payment-methods',
+      url: '/api/v1/wallet/payment-methods',
       headers: { 'x-api-key': SECRET_KEY, 'x-user-id': 'user-1' },
     });
     expect(res.statusCode).toBe(200);

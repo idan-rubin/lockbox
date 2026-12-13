@@ -27,6 +27,8 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 
 ## Trust model
 
+See the [API reference](API.md#authentication) for the headers each route accepts.
+
 - **[code]** A tenant's secret key is enough to reach that tenant's stored cards. With it a
   caller can mint a session for any of the tenant's users, submit a CVV with that session,
   declare a mandate and request the reveal token. The CVV step and the mandate are therefore
@@ -138,7 +140,7 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 - **[code]** A session token carries the id of the secret that signed it and of the API key
   that minted it. The session stops working when that key is revoked or expires, or its
   tenant is suspended. A session can also be revoked before it expires
-  (`POST /api/v2/session/revoke`). If a replica cannot verify the token's signature,
+  (`POST /api/v1/session/revoke`). If a replica cannot verify the token's signature,
   logout returns `401` and revocation is unconfirmed. Retry against a replica with the
   current signing keys. `POST /api/iframe/cvv` accepts only a session token, not
   the secret key.

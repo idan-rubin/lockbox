@@ -29,7 +29,24 @@ import {
 } from './test-helpers.js';
 
 describe('vault-api contract', () => {
-  it('runs the full tokenize -> reveal round trip in the legacy wire shape', async () => {
+  it('serves public endpoints only under /api/v1', async () => {
+    const { app } = await buildTestApp();
+    const routes = [
+      ['POST', '/session'],
+      ['POST', '/session/revoke'],
+      ['POST', '/mandate/create'],
+      ['POST', '/wallet/request_card_reveal_token'],
+      ['GET', '/wallet/reveal_card_details'],
+      ['GET', '/wallet/payment-methods'],
+    ] as const;
+    for (const [method, path] of routes) {
+      expect(app.hasRoute({ method, url: `/api/v1${path}` })).toBe(true);
+      expect(app.hasRoute({ method, url: `/api/v2${path}` })).toBe(false);
+    }
+    await app.close();
+  });
+
+  it('runs the full tokenize -> reveal round trip with the v1 API', async () => {
     const { app, mandateId } = await setupRevealableCard();
 
     const tokenRes = await requestRevealToken(app, mandateId);
@@ -50,7 +67,7 @@ describe('vault-api contract', () => {
     const { app, cardId } = await setupRevealableCard();
     const res = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/payment-methods',
+      url: '/api/v1/wallet/payment-methods',
       headers: skHeaders,
     });
     expect(res.statusCode).toBe(200);
@@ -68,7 +85,7 @@ describe('vault-api contract', () => {
     expect(rejected.statusCode).toBe(401);
     // A session minted by the secret key works.
     const session = (
-      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+      await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders })
     ).json<CreateSessionResponse>();
     const ok = await tokenize(app, {}, { 'x-lockbox-session': session.client_token });
     expect(ok.statusCode).toBe(200);
@@ -136,7 +153,7 @@ describe('vault-api contract', () => {
     });
     expect(del.statusCode).toBe(200);
     const list = (
-      await app.inject({ method: 'GET', url: '/api/v2/wallet/payment-methods', headers: skHeaders })
+      await app.inject({ method: 'GET', url: '/api/v1/wallet/payment-methods', headers: skHeaders })
     ).json<PaymentMethod[]>();
     expect(list).toHaveLength(0);
     // No default card remains, so a reveal-token request fails.
@@ -148,7 +165,7 @@ describe('vault-api contract', () => {
     const { app, mandateId } = await setupRevealableCard();
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v2/wallet/request_card_reveal_token',
+      url: '/api/v1/wallet/request_card_reveal_token',
       headers: { 'x-api-key': PUBLIC_KEY, 'x-user-id': USER_ID },
       payload: { mandate_id: mandateId },
     });
@@ -168,7 +185,7 @@ describe('vault-api contract', () => {
     const { app } = await buildTestApp();
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v2/mandate/create',
+      url: '/api/v1/mandate/create',
       headers: skHeaders,
       payload: {
         product: 'P',
@@ -241,7 +258,7 @@ describe('vault-api contract', () => {
     const tok = (await tokenize(built.app)).json<TokenizeResponse>();
     const bound = await built.app.inject({
       method: 'POST',
-      url: '/api/v2/mandate/create',
+      url: '/api/v1/mandate/create',
       headers: skHeaders,
       payload: {
         product: 'P',
@@ -258,7 +275,7 @@ describe('vault-api contract', () => {
 
     const unknown = await built.app.inject({
       method: 'POST',
-      url: '/api/v2/mandate/create',
+      url: '/api/v1/mandate/create',
       headers: skHeaders,
       payload: {
         product: 'P',
@@ -297,7 +314,7 @@ describe('vault-api contract', () => {
       .reveal_token;
     expect((await reveal(app, token)).statusCode).toBe(200);
     const list = (
-      await app.inject({ method: 'GET', url: '/api/v2/wallet/payment-methods', headers: skHeaders })
+      await app.inject({ method: 'GET', url: '/api/v1/wallet/payment-methods', headers: skHeaders })
     ).json<PaymentMethod[]>();
     expect(list[0]?.isCvvValid).toBe(false);
     await app.close();
@@ -315,10 +332,10 @@ describe('vault-api contract', () => {
   it('keeps logout idempotent without revoking an unrelated session', async () => {
     const { app } = await buildTestApp();
     const session = (
-      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+      await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders })
     ).json<CreateSessionResponse>();
     for (const headers of [{}, { 'x-lockbox-session': 'expired-client-token' }]) {
-      const response = await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers });
+      const response = await app.inject({ method: 'POST', url: '/api/v1/session/revoke', headers });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ status: 'ok' });
     }
@@ -335,7 +352,7 @@ describe('vault-api contract', () => {
     ).json<RequestRevealTokenResponse>();
     const first = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/reveal_card_details',
+      url: '/api/v1/wallet/reveal_card_details',
       headers: { ...skHeaders, authorization: `Bearer ${reveal_token}` },
     });
     expect(first.statusCode).toBe(200);
@@ -367,7 +384,7 @@ describe('vault-api contract', () => {
     for (let i = 0; i < 10; i++) await reveal(app, 'not-a-real-token');
     const reformatted = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/reveal_card_details',
+      url: '/api/v1/wallet/reveal_card_details',
       headers: { authorization: 'bearer   not-a-real-token', 'x-user-id': USER_ID },
     });
     expect(reformatted.statusCode).toBe(429);
@@ -406,12 +423,12 @@ describe('vault-api contract', () => {
     });
     const remoteAddress = '203.0.113.9';
     const mintSession = () =>
-      app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders, remoteAddress });
+      app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders, remoteAddress });
     for (let i = 0; i < 99; i++) await mintSession();
     expect((await mintSession()).statusCode).toBe(200);
     const unauthenticated = await app.inject({
       method: 'POST',
-      url: '/api/v2/session/revoke',
+      url: '/api/v1/session/revoke',
       remoteAddress,
     });
     expect(unauthenticated.statusCode).toBe(200);
@@ -445,13 +462,13 @@ describe('vault-api contract', () => {
       const session = (
         await app.inject({
           method: 'POST',
-          url: '/api/v2/session',
+          url: '/api/v1/session',
           headers: { ...skHeaders, 'x-user-id': userId },
         })
       ).json<CreateSessionResponse>();
       const response = await app.inject({
         method: 'GET',
-        url: '/api/v2/wallet/payment-methods',
+        url: '/api/v1/wallet/payment-methods',
         headers: { 'x-lockbox-session': session.client_token },
       });
       expect(response.statusCode).toBe(200);
@@ -462,7 +479,7 @@ describe('vault-api contract', () => {
 
   it('charges a logged-out session separately from the same user after signing in again', async () => {
     const { app, sessions, clock } = await buildTestApp();
-    const url = '/api/v2/wallet/payment-methods';
+    const url = '/api/v1/wallet/payment-methods';
     const previous = {
       'x-lockbox-session': sessions.mint('tenant-a', USER_ID, SECRET_KEY_ID, 900, clock.now())
         .token,
@@ -473,7 +490,7 @@ describe('vault-api contract', () => {
     };
     const first = await app.inject({ method: 'GET', url, headers: renewed });
     expect(first.headers['x-ratelimit-remaining']).toBe('99');
-    await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers: previous });
+    await app.inject({ method: 'POST', url: '/api/v1/session/revoke', headers: previous });
     expect((await app.inject({ method: 'GET', url, headers: previous })).statusCode).toBe(401);
     const next = await app.inject({ method: 'GET', url, headers: renewed });
     expect(next.statusCode).toBe(200);
@@ -484,13 +501,13 @@ describe('vault-api contract', () => {
   it('revokes a session token so it can no longer authorize browser ops', async () => {
     const { app } = await buildTestApp();
     const session = (
-      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+      await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders })
     ).json<CreateSessionResponse>();
     const sessionHeaders = { 'x-lockbox-session': session.client_token };
     expect((await tokenize(app, {}, sessionHeaders)).statusCode).toBe(200);
     const revoked = await app.inject({
       method: 'POST',
-      url: '/api/v2/session/revoke',
+      url: '/api/v1/session/revoke',
       headers: sessionHeaders,
     });
     expect(revoked.statusCode).toBe(200);
@@ -507,7 +524,7 @@ describe('vault-api contract', () => {
       options: { revocations },
     });
     const session = (
-      await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders })
+      await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders })
     ).json<CreateSessionResponse>();
     const refused = await tokenize(app, {}, { 'x-lockbox-session': session.client_token });
     expect(refused.statusCode).toBe(503);
@@ -533,7 +550,7 @@ describe('vault-api contract', () => {
     expect(del.statusCode).toBe(400);
     const tok = await app.inject({
       method: 'POST',
-      url: '/api/v2/wallet/request_card_reveal_token',
+      url: '/api/v1/wallet/request_card_reveal_token',
       headers: skHeaders,
       payload: { mandate_id: 'not-a-uuid' },
     });

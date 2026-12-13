@@ -11,7 +11,7 @@ import {
 } from './index.js';
 
 describe('vault api contract', () => {
-  it('accepts a reveal payload in the legacy wire shape', () => {
+  it('accepts a reveal payload with snake_case fields', () => {
     const parsed = revealCardDetailsResponseSchema.parse({
       card_number: '4242424242424242',
       card_exp: '12/30',

@@ -128,7 +128,7 @@ describe('audit rows for callers without accepted credentials', () => {
 
     const otherUser = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/reveal_card_details',
+      url: '/api/v1/wallet/reveal_card_details',
       headers: { authorization: `Bearer ${minted.reveal_token}`, 'x-user-id': 'user-2' },
     });
     expect(otherUser.statusCode).toBe(401);

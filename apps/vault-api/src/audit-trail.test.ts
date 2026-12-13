@@ -37,7 +37,7 @@ async function mintRevealToken(app: TestApp, mandateId: string): Promise<string>
 }
 
 async function mintSession(app: TestApp): Promise<string> {
-  const res = await app.inject({ method: 'POST', url: '/api/v2/session', headers: skHeaders });
+  const res = await app.inject({ method: 'POST', url: '/api/v1/session', headers: skHeaders });
   return res.json<CreateSessionResponse>().client_token;
 }
 
@@ -69,7 +69,7 @@ describe('audit trail: failed reveals', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: '/api/v2/wallet/reveal_card_details',
+      url: '/api/v1/wallet/reveal_card_details',
       headers: { authorization: `Bearer ${token}`, 'x-user-id': 'someone-else' },
     });
     expect(res.statusCode).toBe(401);
@@ -186,7 +186,7 @@ describe('audit trail: card, CVV, mandate and session changes', () => {
 
     const sessionRes = await app.inject({
       method: 'POST',
-      url: '/api/v2/session',
+      url: '/api/v1/session',
       headers: skHeaders,
       remoteAddress,
     });
@@ -213,7 +213,7 @@ describe('audit trail: card, CVV, mandate and session changes', () => {
       url: `/api/iframe/cards/${first}`,
       headers: sessionHeaders,
     });
-    await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers: sessionHeaders });
+    await app.inject({ method: 'POST', url: '/api/v1/session/revoke', headers: sessionHeaders });
 
     const sessionPrefix = tokenHashPrefix(hashSecret(session));
     const sessionId = sessions.verify(session, clock.now())?.jti;
@@ -284,7 +284,7 @@ describe('audit trail: card, CVV, mandate and session changes', () => {
     const { app } = await buildTestApp(makeClock(), audit);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v2/session/revoke',
+      url: '/api/v1/session/revoke',
       headers: { 'x-lockbox-session': 'not-a-session-token' },
     });
     expect(res.statusCode).toBe(200);
@@ -323,7 +323,7 @@ describe('audit trail: card, CVV, mandate and session changes', () => {
         url: `/api/iframe/cards/${cardId}`,
         headers: skHeaders,
       }),
-      await app.inject({ method: 'POST', url: '/api/v2/session/revoke', headers: sessionHeaders }),
+      await app.inject({ method: 'POST', url: '/api/v1/session/revoke', headers: sessionHeaders }),
     );
 
     expect(responses.map((res) => res.statusCode)).toEqual([200, 200, 200, 200, 200, 200]);
@@ -348,12 +348,12 @@ describe('audit trail: authentication failures', () => {
   it('records each failure with its reason and no unverified user ID', async () => {
     const audit = new InMemoryAuditStore();
     const { app, sessions, clock } = await buildTestApp(makeClock(), audit);
-    const mandateUrl = '/api/v2/mandate/create';
+    const mandateUrl = '/api/v1/mandate/create';
     const cardsUrl = '/api/iframe/cards';
     const revoked = sessions.mint(TENANT_ID, USER_ID, SECRET_KEY_ID, 900, clock.now()).token;
     await app.inject({
       method: 'POST',
-      url: '/api/v2/session/revoke',
+      url: '/api/v1/session/revoke',
       headers: { 'x-lockbox-session': revoked },
     });
     audit.events.length = 0;
@@ -387,12 +387,12 @@ describe('audit trail: authentication failures', () => {
       await app.inject({ method: 'GET', url: cardsUrl, headers: { 'x-lockbox-session': revoked } }),
       await app.inject({
         method: 'GET',
-        url: '/api/v2/wallet/reveal_card_details',
+        url: '/api/v1/wallet/reveal_card_details',
         headers: { authorization: 'Bearer some-reveal-token' },
       }),
       await app.inject({
         method: 'GET',
-        url: '/api/v2/wallet/reveal_card_details',
+        url: '/api/v1/wallet/reveal_card_details',
         headers: { 'x-user-id': USER_ID },
       }),
     ];
@@ -453,7 +453,7 @@ describe('audit trail: authentication failures', () => {
     const { app } = await buildTestApp();
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v2/mandate/create',
+      url: '/api/v1/mandate/create',
       headers: { 'x-api-key': 'sk_wrong', 'x-user-id': USER_ID },
       payload: mandatePayload,
     });

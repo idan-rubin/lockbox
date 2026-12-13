@@ -34,7 +34,7 @@ export class LockboxClient {
   }
 
   async listPaymentMethods(): Promise<WalletPaymentMethod[]> {
-    const res = await fetch(`${this.options.apiUrl}/api/v2/wallet/payment-methods`, {
+    const res = await fetch(`${this.options.apiUrl}/api/v1/wallet/payment-methods`, {
       headers: await this.headers(),
     });
     if (!res.ok) throw await failure(res, 'Failed to load saved cards');
