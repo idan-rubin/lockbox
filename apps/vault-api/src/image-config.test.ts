@@ -40,7 +40,7 @@ describe('the Docker build context', () => {
         if (part.startsWith('**')) return at === parts.length - 1 ? '.*' : '(.*/)?';
         if (part === '*') return '[^/]*';
         if (part === '?') return '[^/]';
-        return part.replace(/[.+^$(){}|]/g, '\\$&');
+        return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       });
       return { line, takesBackIn, matches: new RegExp(`^${source.join('')}$`) };
     });
