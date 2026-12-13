@@ -594,8 +594,19 @@ Reconcile any writes since the copy before switching databases.
 `rollout undo` restores the pod template only. Check the database, Redis and key
 settings in `lockbox-secrets` before restarting. Use a fresh session secret and omit the
 previous one when rolling back Redis or the session token format. Otherwise an unexpired
-session from the earlier release can become valid again. Restore the replica count after
-the rollback.
+session from the earlier release can become valid again.
+
+Check the restored image's Transit sign-in method while replicas are still at zero.
+
+- The release before this one requires `LOCKBOX_TRANSIT_TOKEN` when using Transit.
+  Restore a valid token in `lockbox-secrets` before starting that image. Switching to
+  Kubernetes sign-in removed the token from the Secret.
+- For a revision that supports Kubernetes sign-in, keep `serviceAccountName: vault-api`
+  on the restored pod template. If the old template omitted it, set it after
+  `rollout undo` and before scaling up. Keep the Transit role bound exclusively to
+  the dedicated account.
+
+Restore the replica count once the template and credentials agree.
 If the earlier pods need connections the new network policies deny, remove those policies
 as well. The next deploy applies them again.
 
