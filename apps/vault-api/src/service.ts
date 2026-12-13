@@ -1,22 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import type {
-  CreateMandateRequest,
-  CreateMandateResponse,
-  PaymentMethod,
-  RequestRevealTokenResponse,
-  RevealCardDetailsResponse,
-  SubmitCvvResponse,
-  TokenizeRequest,
-  TokenizeResponse,
+import {
+  type CreateMandateRequest,
+  type CreateMandateResponse,
+  LockboxErrorCode,
+  type PaymentMethod,
+  type RequestRevealTokenResponse,
+  type RevealCardDetailsResponse,
+  type SubmitCvvResponse,
+  type TokenizeRequest,
+  type TokenizeResponse,
 } from '@lockbox/types';
-import type { AuditStore, RevealAuditRecord } from './audit/store.js';
-import { tokenHashPrefix } from './audit/store.js';
+import type { AuthFailureLimiter } from './audit/auth-failures.js';
+import {
+  type AuditEvent,
+  type AuditRecord,
+  type AuditStore,
+  recordBestEffort,
+  tokenHashPrefix,
+} from './audit/store.js';
 import { generateRevealToken, hashRevealToken } from './auth/reveal-token.js';
 import { detectBrand, formatExpiry, last4, luhnValid, normalizePan, parseExpiry } from './card.js';
 import type { Clock } from './clock.js';
 import { cvvKey, type CvvStore } from './cvv/store.js';
-import { Errors } from './errors.js';
+import { AppError, Errors } from './errors.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord, Store } from './store/types.js';
 import { cvvAad, panAad } from './vault/aad.js';
 import type { VaultProvider } from './vault/provider.js';
@@ -25,6 +32,16 @@ import type { VaultProvider } from './vault/provider.js';
 export interface RequestContext {
   ip?: string | null;
   requestId?: string | null;
+  /** Who acted: 'key:<api key id>' or 'session:<session id>'. */
+  actor?: string | null;
+}
+
+/** What an audit record is about. */
+interface AuditSubject {
+  tenantId: string;
+  userId: string;
+  mandateId?: string | null;
+  cardId?: string | null;
 }
 
 export interface VaultServiceDeps {
@@ -32,9 +49,15 @@ export interface VaultServiceDeps {
   vault: VaultProvider;
   cvv: CvvStore;
   audit: AuditStore;
+  /** The budget of audit rows for reveals whose token names no tenant. */
+  authFailures: AuthFailureLimiter;
   clock: Clock;
   cvvTtlMinutes: number;
   revealTokenTtlSeconds: number;
+  /** Active cards one user may hold. */
+  maxCardsPerUser: number;
+  /** Successful reveals one tenant may make in a UTC day. */
+  revealDailyCap: number;
   logger?: FastifyBaseLogger;
 }
 
@@ -47,6 +70,7 @@ export class VaultService {
     tenantId: string,
     userId: string,
     body: CreateMandateRequest,
+    ctx: RequestContext = {},
   ): Promise<CreateMandateResponse> {
     let cardId: string | null = null;
     if (body.card_id) {
@@ -73,6 +97,7 @@ export class VaultService {
       createdAt,
     };
     await this.deps.store.insertMandate(record);
+    await this.note('mandate_created', { tenantId, userId, mandateId: record.id, cardId }, ctx);
     return {
       mandate_id: record.id,
       request_id: record.requestId,
@@ -95,13 +120,14 @@ export class VaultService {
     if (mandate.consumedAt) {
       throw Errors.mandateAlreadyUsed();
     }
+    const now = this.deps.clock();
+    await this.checkRevealCap({ tenantId, userId, mandateId }, now, ctx);
     const card = mandate.cardId
       ? await this.deps.store.getCard(tenantId, userId, mandate.cardId)
       : await this.deps.store.getDefaultCard(tenantId, userId);
     if (!card) {
       throw Errors.cardNotFound();
     }
-    const now = this.deps.clock();
     const session = await this.deps.cvv.get(cvvKey(tenantId, card.id), now);
     if (!session) {
       throw Errors.cvvExpired();
@@ -120,17 +146,8 @@ export class VaultService {
       createdAt: now,
     };
     await this.deps.store.insertRevealToken(record);
-    await this.safeAudit({
-      tenantId,
-      userId,
-      mandateId,
-      cardId: card.id,
-      event: 'reveal_token_minted',
-      outcome: 'success',
+    await this.note('reveal_token_minted', { tenantId, userId, mandateId, cardId: card.id }, ctx, {
       tokenHashPrefix: tokenHashPrefix(tokenHash),
-      requesterIp: ctx.ip ?? null,
-      requestId: ctx.requestId ?? null,
-      at: now,
     });
     return { reveal_token: token, expires_at: expiresAt.toISOString() };
   }
@@ -142,6 +159,14 @@ export class VaultService {
   ): Promise<RevealCardDetailsResponse> {
     const tokenHash = hashRevealToken(token);
     const now = this.deps.clock();
+    // The token is the only credential here, so its tenant is checked before anything is
+    // read or used up: the token, the mandate and the CVV are still there when the tenant is
+    // active again. The answer is the one a token that names nothing gets.
+    const presented = await this.deps.store.getRevealToken(tokenHash);
+    if (presented && (await this.deps.store.getTenantStatus(presented.tenantId)) !== 'active') {
+      await this.auditFailedReveal(presented, userId, tokenHash, 'tenant_not_active', now, ctx);
+      throw Errors.revealTokenInvalid();
+    }
     // Atomically consume the single-use token so concurrent reveals cannot both succeed.
     const record = await this.deps.store.consumeRevealToken(tokenHash, userId, now);
     if (!record) {
@@ -156,10 +181,13 @@ export class VaultService {
       throw err;
     }
 
-    // A consumed single-use token is burned even if the steps below fail: a vault error throws
-    // to the catch (audited as failure) and the token is NOT re-armed, preserving single-use.
+    // A consumed single-use token is burned even if the steps below fail: the failure is
+    // audited and the token is NOT re-armed, preserving single-use.
     let response: RevealCardDetailsResponse;
+    let cvvRef: string;
     try {
+      // Checked again: the tenant may have reached the cap since the token was minted.
+      await this.checkRevealCap(record, now, ctx, userId);
       const mandate = await this.deps.store.getMandate(record.tenantId, record.mandateId);
       if (!mandate || mandate.userId !== record.userId) {
         throw Errors.revealTokenInvalid();
@@ -200,58 +228,151 @@ export class VaultService {
         city: card.billingCity,
         state: card.billingState,
       };
-      await this.burnCvv(record.tenantId, card.id, session.vaultRef);
+      cvvRef = session.vaultRef;
     } catch (err) {
-      const reason =
-        err instanceof Error ? ((err as { code?: string }).code ?? err.message) : 'error';
-      await this.auditFailedReveal(record, userId, tokenHash, reason, now, ctx);
+      await this.auditFailedReveal(record, userId, tokenHash, reasonCode(err), now, ctx);
       throw err;
     }
 
-    // Reveal succeeded; audit is best-effort so an audit-store hiccup cannot flip the outcome.
-    await this.safeAudit({
-      tenantId: record.tenantId,
-      userId: record.userId,
-      mandateId: record.mandateId,
-      cardId: record.cardId,
-      event: 'reveal_succeeded',
-      outcome: 'success',
-      tokenHashPrefix: tokenHashPrefix(tokenHash),
-      requesterIp: ctx.ip ?? null,
-      requestId: ctx.requestId ?? null,
-      at: now,
-    });
+    // From here the card is decrypted. It is handed out only once the CVV is gone and the
+    // reveal is on record; if either step fails the caller gets an error and no card.
+    if (!(await this.deleteCvv(record.tenantId, record.cardId, cvvRef))) {
+      await this.auditFailedReveal(record, userId, tokenHash, 'cvv_delete_failed', now, ctx);
+      throw Errors.unavailable();
+    }
+    try {
+      await this.deps.audit.record({
+        tenantId: record.tenantId,
+        userId: record.userId,
+        presentedUserId: userId,
+        actor: ctx.actor ?? null,
+        mandateId: record.mandateId,
+        cardId: record.cardId,
+        event: 'reveal_succeeded',
+        outcome: 'success',
+        tokenHashPrefix: tokenHashPrefix(tokenHash),
+        requesterIp: ctx.ip ?? null,
+        requestId: ctx.requestId ?? null,
+        at: now,
+      });
+    } catch {
+      // LoggingAuditStore has logged and counted the failed write.
+      throw Errors.unavailable();
+    }
     return response;
   }
 
-  private async burnCvv(tenantId: string, cardId: string, vaultRef: string): Promise<void> {
+  /**
+   * Refuses once the tenant has made its daily number of successful reveals, counted from the
+   * audit trail since 00:00 UTC. Concurrent reveals can pass the check together, so the cap
+   * is approximate. Without the count nothing is revealed.
+   */
+  private async checkRevealCap(
+    subject: AuditSubject,
+    now: Date,
+    ctx: RequestContext,
+    presentedUserId?: string,
+  ): Promise<void> {
+    const { tenantId } = subject;
+    const cap = this.deps.revealDailyCap;
+    let count: number;
+    try {
+      count = await this.deps.audit.countSince(tenantId, 'reveal_succeeded', startOfUtcDay(now));
+    } catch (err) {
+      this.deps.logger?.error({ err, tenantId }, 'reveal_count_unavailable');
+      throw Errors.unavailable();
+    }
+    if (count >= cap) {
+      this.deps.logger?.error({ tenantId, count }, 'reveal_cap_reached');
+      await recordBestEffort(this.deps.audit, {
+        tenantId,
+        userId: subject.userId,
+        presentedUserId,
+        actor: ctx.actor ?? null,
+        mandateId: subject.mandateId ?? null,
+        cardId: subject.cardId ?? null,
+        event: 'reveal_cap_reached',
+        outcome: 'failure',
+        reason: `count=${count},cap=${cap}`,
+        requesterIp: ctx.ip ?? null,
+        requestId: ctx.requestId ?? null,
+        at: now,
+      });
+      throw Errors.rateLimited();
+    }
+    if (count * 5 >= cap * 4) {
+      this.deps.logger?.warn({ tenantId, count, cap }, 'reveal_volume_alert');
+    }
+  }
+
+  /** Removes a revealed card's CVV from the vault and from its session. False if either stays. */
+  private async deleteCvv(tenantId: string, cardId: string, vaultRef: string): Promise<boolean> {
+    let deleted = true;
     try {
       await this.deps.vault.delete({ tenantId, vaultRef });
     } catch (err) {
+      deleted = false;
       this.deps.logger?.warn({ err }, 'cvv_vault_delete_failed');
     }
     try {
       await this.deps.cvv.delete(cvvKey(tenantId, cardId));
     } catch (err) {
+      deleted = false;
       this.deps.logger?.warn({ err }, 'cvv_session_delete_failed');
     }
+    return deleted;
   }
 
-  private safeAudit(record: RevealAuditRecord): Promise<void> {
-    return this.deps.audit.recordReveal(record).catch(() => undefined);
+  /** Records a change that already happened. Losing the row must not undo or fail the change. */
+  private note(
+    event: AuditEvent,
+    subject: AuditSubject,
+    ctx: RequestContext,
+    extra: Pick<AuditRecord, 'tokenHashPrefix'> = {},
+  ): Promise<void> {
+    return recordBestEffort(this.deps.audit, {
+      tenantId: subject.tenantId,
+      userId: subject.userId,
+      actor: ctx.actor ?? null,
+      mandateId: subject.mandateId ?? null,
+      cardId: subject.cardId ?? null,
+      event,
+      outcome: 'success',
+      ...extra,
+      requesterIp: ctx.ip ?? null,
+      requestId: ctx.requestId ?? null,
+      at: this.deps.clock(),
+    });
   }
 
-  private async auditFailedReveal(
+  private auditFailedReveal(
     record: RevealTokenRecord | null,
-    userId: string,
+    presentedUserId: string,
     tokenHash: string,
     reason: string,
     now: Date,
     ctx: RequestContext,
   ): Promise<void> {
-    await this.safeAudit({
-      tenantId: record?.tenantId ?? 'unknown',
-      userId: record?.userId ?? userId,
+    // Anyone can present a token that names no tenant, so those rows have a budget. A reveal
+    // over it is logged and counted instead.
+    if (!record && !this.deps.authFailures.allowSharedRow()) {
+      this.deps.logger?.warn(
+        {
+          reason,
+          ip: ctx.ip ?? null,
+          requestId: ctx.requestId ?? null,
+          recorded: false,
+          unrecorded: this.deps.authFailures.unrecorded,
+        },
+        'reveal_failed',
+      );
+      return Promise.resolve();
+    }
+    return recordBestEffort(this.deps.audit, {
+      tenantId: record?.tenantId ?? null,
+      userId: record?.userId ?? null,
+      presentedUserId,
+      actor: ctx.actor ?? null,
       mandateId: record?.mandateId ?? null,
       cardId: record?.cardId ?? null,
       event: 'reveal_failed',
@@ -270,6 +391,7 @@ export class VaultService {
     tenantId: string,
     userId: string,
     body: TokenizeRequest,
+    ctx: RequestContext = {},
   ): Promise<TokenizeResponse> {
     const pan = normalizePan(body.card_number);
     if (!luhnValid(pan)) {
@@ -290,6 +412,12 @@ export class VaultService {
       throw Errors.validation('Card has expired');
     }
 
+    // Checked before the card number is stored anywhere. Two requests at once can both pass.
+    const existing = await this.deps.store.listActiveCards(tenantId, userId);
+    if (existing.length >= this.deps.maxCardsPerUser) {
+      throw Errors.validation('Card limit reached');
+    }
+
     const cardId = randomUUID();
     const { vaultRef } = await this.deps.vault.store({
       tenantId,
@@ -299,7 +427,6 @@ export class VaultService {
     });
 
     try {
-      const existing = await this.deps.store.listActiveCards(tenantId, userId);
       const shouldDefault = existing.length === 0;
       const card: CardRecord = {
         id: cardId,
@@ -331,6 +458,10 @@ export class VaultService {
       if (body.cvv) {
         await this.storeCvv(tenantId, cardId, body.cvv, now);
       }
+      await this.note('card_saved', { tenantId, userId, cardId }, ctx);
+      if (body.cvv) {
+        await this.note('cvv_submitted', { tenantId, userId, cardId }, ctx);
+      }
 
       return {
         paymentMethod: {
@@ -341,8 +472,9 @@ export class VaultService {
         },
       };
     } catch (err) {
-      // Crypto-shred the just-written secret. deactivateCard clears the stored vault_ref (which
-      // destroys the envelope DEK); vault.delete removes it from a provider-backed vault.
+      // Undo the half-saved card. deactivateCard clears the row's vault reference and personal
+      // data; vault.delete removes the card number from a provider-backed vault. Copies in
+      // database logs and backups stay until those expire.
       await this.deps.store.deactivateCard(tenantId, userId, cardId).catch(() => undefined);
       await this.deps.vault.delete({ tenantId, vaultRef }).catch(() => undefined);
       throw err;
@@ -354,12 +486,14 @@ export class VaultService {
     userId: string,
     cardId: string,
     cvvValue: string,
+    ctx: RequestContext = {},
   ): Promise<SubmitCvvResponse> {
     const card = await this.deps.store.getCard(tenantId, userId, cardId);
     if (!card) {
       throw Errors.cardNotFound();
     }
     const expiresAt = await this.storeCvv(tenantId, cardId, cvvValue, this.deps.clock());
+    await this.note('cvv_submitted', { tenantId, userId, cardId }, ctx);
     return { cvvAvailableUntil: expiresAt.toISOString() };
   }
 
@@ -374,14 +508,20 @@ export class VaultService {
     return result;
   }
 
-  async deleteCard(tenantId: string, userId: string, cardId: string): Promise<void> {
+  async deleteCard(
+    tenantId: string,
+    userId: string,
+    cardId: string,
+    ctx: RequestContext = {},
+  ): Promise<void> {
     const card = await this.deps.store.getCard(tenantId, userId, cardId);
     if (!card) {
       throw Errors.cardNotFound();
     }
-    // Crypto-shred: remove the PAN and any transient CVV from the vault, then drop our stored
-    // references. For the envelope provider, deactivateCard clearing vault_ref destroys the
-    // wrapped DEK, so the retained ciphertext is unrecoverable.
+    // Remove the PAN and any transient CVV from the vault, then clear the row's vault reference
+    // and personal data. This is an ordinary delete: with the envelope provider the reference
+    // holds the wrapped key and the ciphertext, and older copies of the row remain in database
+    // logs and backups until those expire.
     const key = cvvKey(tenantId, card.id);
     const session = await this.deps.cvv.get(key, this.deps.clock());
     if (session) {
@@ -390,14 +530,21 @@ export class VaultService {
     await this.deps.cvv.delete(key);
     await this.deps.vault.delete({ tenantId, vaultRef: card.vaultRef });
     await this.deps.store.deactivateCard(tenantId, userId, cardId);
+    await this.note('card_deleted', { tenantId, userId, cardId }, ctx);
   }
 
-  async setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void> {
+  async setDefaultCard(
+    tenantId: string,
+    userId: string,
+    cardId: string,
+    ctx: RequestContext = {},
+  ): Promise<void> {
     const card = await this.deps.store.getCard(tenantId, userId, cardId);
     if (!card) {
       throw Errors.cardNotFound();
     }
     await this.deps.store.setDefaultCard(tenantId, userId, cardId);
+    await this.note('card_default_set', { tenantId, userId, cardId }, ctx);
   }
 
   private async storeCvv(
@@ -421,6 +568,15 @@ export class VaultService {
     });
     return this.deps.cvv.put(key, vaultRef, ttlSeconds, now);
   }
+}
+
+/** The reason an audit row gives for a failure: a stable code, never an error's message. */
+function reasonCode(err: unknown): string {
+  return err instanceof AppError ? err.code : LockboxErrorCode.Internal;
+}
+
+function startOfUtcDay(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
 /** True if the card's expiry month/year is strictly before the current month. */

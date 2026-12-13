@@ -1,0 +1,356 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+// Reads the files that decide what the images, the compose stack and the local overlay run.
+// Nothing is built or started. No YAML parser is installed here, so YAML is read by line.
+
+const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const read = (file: string) => readFileSync(join(REPO_ROOT, file), 'utf8');
+const lines = (file: string) => read(file).split('\n');
+
+/** The lines of the block that the line `header` opens: everything indented deeper than it. */
+function block(text: string[], header: string): string[] {
+  const start = text.findIndex((line) => line.trimEnd() === header);
+  if (start === -1) throw new Error(`no line "${header}"`);
+  const indent = header.length - header.trimStart().length;
+  const rest = text.slice(start + 1);
+  const end = rest.findIndex(
+    (line) => line.trim() !== '' && line.length - line.trimStart().length <= indent,
+  );
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+describe('the Docker build context', () => {
+  // Reads .dockerignore by Docker's rules, so that no build is needed: a pattern is matched
+  // from the root of the context, `*` and `?` stay inside one path segment, `**` stands for any
+  // number of directories, a directory that matches takes along what lies below it, and the
+  // last line that matches decides. A line that starts with `!` takes a path back in.
+  const rules = lines('.dockerignore')
+    .filter((line) => !line.startsWith('#'))
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+    .map((line) => {
+      const takesBackIn = line.startsWith('!');
+      const pattern = takesBackIn ? line.slice(1) : line;
+      if (/[[\]\\]/.test(pattern)) throw new Error(`"${pattern}" needs a rule this test lacks`);
+      const parts = pattern.split(/(\*\*\/?|\*|\?)/).filter((part) => part !== '');
+      const source = parts.map((part, at) => {
+        if (part.startsWith('**')) return at === parts.length - 1 ? '.*' : '(.*/)?';
+        if (part === '*') return '[^/]*';
+        if (part === '?') return '[^/]';
+        return part.replace(/[.+^$(){}|]/g, '\\$&');
+      });
+      return { line, takesBackIn, matches: new RegExp(`^${source.join('')}$`) };
+    });
+  const leftOut = (path: string) => {
+    const segments = path.split('/');
+    const withParents = segments.map((_, at) => segments.slice(0, at + 1).join('/'));
+    return rules.reduce(
+      (out, rule) =>
+        withParents.some((each) => rule.matches.test(each)) ? !rule.takesBackIn : out,
+      false,
+    );
+  };
+  const context = (paths: string[]) => paths.filter((path) => !leftOut(path));
+
+  it('leaves out env files at any depth, .envrc among them', () => {
+    expect(
+      context([
+        '.env',
+        '.env.local',
+        '.envrc',
+        'apps/vault-api/.env',
+        'apps/vault-api/.env.production',
+        'apps/vault-api/.envrc',
+        'infra/k8s/overlays/local/.envrc',
+        'apps/vault-api/src/config.ts',
+        'apps/hosted-fields/src/vite-env.d.ts',
+      ]),
+    ).toEqual(['apps/vault-api/src/config.ts', 'apps/hosted-fields/src/vite-env.d.ts']);
+  });
+
+  it('leaves out every values file of the deploy script, whatever its ending', () => {
+    expect(
+      context([
+        'scripts/values.prod.env',
+        'scripts/values.local.env',
+        'scripts/values.prod.env.bak',
+        'scripts/values.prod.env~',
+        'scripts/values.prod.env.example.bak',
+        'scripts/values.staging',
+        'scripts/.values.prod.env.swp',
+        'scripts/deploy.sh',
+        'scripts/seed-tenant.sh',
+      ]),
+    ).toEqual(['scripts/deploy.sh', 'scripts/seed-tenant.sh']);
+  });
+
+  it('takes back in the two example values files and nothing else', () => {
+    const EXAMPLES = ['scripts/values.local.env.example', 'scripts/values.prod.env.example'];
+    expect(rules.filter((rule) => rule.takesBackIn).map((rule) => rule.line)).toEqual(
+      EXAMPLES.map((example) => `!${example}`),
+    );
+    expect(context(EXAMPLES)).toEqual(EXAMPLES);
+  });
+
+  it('leaves out the local tooling under scripts/internal', () => {
+    expect(
+      context([
+        'scripts/internal',
+        'scripts/internal/notes.txt',
+        'scripts/internal/tools/run.sh',
+        'packages/types/src/internal/index.ts',
+      ]),
+    ).toEqual(['packages/types/src/internal/index.ts']);
+  });
+
+  it('keeps the files the image builds read', () => {
+    const read = [
+      'package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      'packages/types/src/index.ts',
+      'apps/vault-api/package.json',
+      'apps/vault-api/src/index.ts',
+      'apps/vault-api/drizzle/meta/_journal.json',
+      'apps/hosted-fields/index.html',
+      'apps/hosted-fields/src/main.ts',
+      'apps/hosted-fields/nginx.conf',
+      'apps/hosted-fields/nginx-headers.conf',
+      'apps/hosted-fields/nginx-headers.sh',
+    ];
+    expect(context(read)).toEqual(read);
+  });
+});
+
+describe('docker-compose.yml', () => {
+  const compose = lines('docker-compose.yml');
+  const published = (service: string) =>
+    block(block(compose, `  ${service}:`), '    ports:').map((line) => line.trim());
+
+  it('publishes Postgres and Redis on the loopback address only', () => {
+    expect(published('postgres')).toEqual(["- '127.0.0.1:5432:5432'"]);
+    expect(published('redis')).toEqual(["- '127.0.0.1:6379:6379'"]);
+  });
+});
+
+describe('the hosted-fields web server', () => {
+  const HEADERS = 'include /etc/nginx/lockbox-headers.conf;';
+  const directives = (text: string[]) =>
+    text.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
+  const server = block(lines('apps/hosted-fields/nginx.conf'), 'server {');
+  const location = (path: string) => directives(block(server, `  location ${path} {`));
+  const shared = () => directives(lines('apps/hosted-fields/nginx-headers.conf'));
+
+  it('keeps the headers of every response in one file, each sent with every status', () => {
+    expect(shared()).toEqual(
+      expect.arrayContaining([
+        'add_header X-Content-Type-Options "nosniff" always;',
+        'add_header Referrer-Policy "no-referrer" always;',
+        'add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;',
+        'add_header Strict-Transport-Security "max-age=31536000" always;',
+        'add_header Cross-Origin-Opener-Policy "same-origin" always;',
+      ]),
+    );
+    expect(
+      shared().filter((line) => !/^add_header [A-Za-z-]+ "[^"]*" always;$/.test(line)),
+    ).toEqual([]);
+    expect(shared().filter((line) => line.includes(' Content-Security-Policy '))).toHaveLength(1);
+    // The document is framed by other origins and its caching differs from the assets'.
+    expect(
+      shared().filter((line) => /Cross-Origin-Resource-Policy|Cache-Control/.test(line)),
+    ).toEqual([]);
+  });
+
+  it('sends those headers from the server and from each location that adds its own', () => {
+    const top = directives(server.filter((line) => /^ {2}\S/.test(line)));
+    expect(top).toContain(HEADERS);
+    expect(top.filter((line) => line.startsWith('add_header '))).toEqual([]);
+    expect(top.filter((line) => line.startsWith('location '))).toEqual([
+      'location /assets/ {',
+      'location / {',
+    ]);
+    expect(location('/assets/')[0]).toBe(HEADERS);
+    expect(location('/')[0]).toBe(HEADERS);
+  });
+
+  it('never stores the document and lets the hashed assets be kept', () => {
+    expect(location('/').slice(1)).toEqual([
+      'add_header Cache-Control "no-store" always;',
+      'try_files $uri $uri/ /index.html;',
+    ]);
+    // A missing asset is a 404, not the document. The caching header has no `always`, so that
+    // 404 goes without it; nginx adds it once it has found the file.
+    expect(location('/assets/').slice(1)).toEqual([
+      'add_header Cross-Origin-Resource-Policy "same-origin" always;',
+      'add_header Cache-Control "public, max-age=31536000, immutable";',
+      'try_files $uri =404;',
+    ]);
+  });
+
+  it('ships the header file that nginx-headers.sh checked and filled in, not the template', () => {
+    // The template holds example origins: served as it is, its policy lets the fields neither
+    // post to the vault nor be embedded.
+    const TEMPLATE = 'apps/hosted-fields/nginx-headers.conf';
+    const FILLED_IN = 'apps/hosted-fields/nginx-headers.runtime.conf';
+    const dockerfile = read('apps/hosted-fields/Dockerfile');
+    // One entry for each instruction: a line that ends in a backslash goes on in the next one.
+    const instructions = directives(dockerfile.replace(/\s*\\\n\s*/g, ' ').split('\n'));
+
+    // The script writes to a path under the one working directory, and the image takes that
+    // very file. Nothing else in the build names the template, the filled-in file or its place.
+    expect(instructions.filter((line) => line.startsWith('WORKDIR '))).toEqual(['WORKDIR /repo']);
+    expect(instructions.filter((line) => /nginx-headers|lockbox-headers/.test(line))).toEqual([
+      `RUN sh apps/hosted-fields/nginx-headers.sh ${TEMPLATE} > ${FILLED_IN}`,
+      `COPY --from=build /repo/${FILLED_IN} /etc/nginx/lockbox-headers.conf`,
+    ]);
+    expect(dockerfile).not.toMatch(/\bsed\b/);
+  });
+});
+
+describe('the images', () => {
+  /** The instructions of the stage that becomes the image: the lines after its FROM. */
+  const runtime = (file: string) => {
+    const dockerfile = lines(file);
+    const from = dockerfile.findIndex((line) => /^FROM \S+ AS runtime$/.test(line));
+    return dockerfile.slice(from + 1).join('\n');
+  };
+  const users = (stage: string) => [...stage.matchAll(/^USER (\S+)$/gm)].map((match) => match[1]);
+
+  it('vault-api runs without a Node package manager, on current OS packages, as the node user', () => {
+    const stage = runtime('apps/vault-api/Dockerfile');
+    expect(stage).toMatch(/^RUN apt-get -o APT::Update::Error-Mode=any update \\$/m);
+    expect(stage).toContain(' apt-get upgrade -y --no-install-recommends ');
+    for (const tool of ['npm', 'npx', 'corepack', 'yarn']) {
+      expect(stage).toContain(` /usr/local/bin/${tool} `);
+    }
+    expect(stage).toContain(' /usr/local/lib/node_modules ');
+    expect(users(stage)).toEqual(['node']);
+    expect(stage.trimEnd().split('\n').at(-1)).toBe('CMD ["node", "dist/index.js"]');
+  });
+
+  it('hosted-fields takes the current OS packages as root and runs as the unprivileged user', () => {
+    const stage = runtime('apps/hosted-fields/Dockerfile');
+    expect(stage).toMatch(/^RUN apk upgrade --no-cache$/m);
+    expect(users(stage)).toEqual(['root', '101']);
+    expect(stage.indexOf('RUN apk upgrade')).toBeLessThan(stage.indexOf('USER 101'));
+  });
+});
+
+describe('the image scan in CI', () => {
+  const steps = block(block(lines('.github/workflows/ci.yml'), '  image-scan:'), '    steps:');
+  const step = (name: string) => block(steps, `      - name: ${name}`);
+  const settings = (text: string[]) => text.map((line) => line.trim());
+
+  it('fails the job on a high or critical issue that has a fix', () => {
+    expect(settings(block(step('Trivy image scan'), '        with:'))).toEqual([
+      'image-ref: lockbox/${{ matrix.name }}:ci',
+      'format: table',
+      "exit-code: '1'",
+      'ignore-unfixed: true',
+      'severity: HIGH,CRITICAL',
+      'vuln-type: os,library',
+    ]);
+  });
+
+  it('still writes and uploads the SBOM of an image the scan refused', () => {
+    expect(settings(step('Generate SBOM (CycloneDX)'))).toContain('if: always()');
+    expect(settings(step('Upload SBOM artifact'))).toContain('if: always()');
+  });
+});
+
+describe('Dependabot', () => {
+  const config = lines('.github/dependabot.yml');
+  const watched = config
+    .map((line, at) => ({ line, next: config[at + 1] ?? '' }))
+    .filter(({ line }) => line.startsWith('  - package-ecosystem: '))
+    .map(({ line, next }) => `${line.split(': ')[1]} ${next.trim()}`);
+
+  it('watches the images of the compose stack and of the local overlay', () => {
+    expect(watched).toEqual(
+      expect.arrayContaining([
+        'docker directory: /apps/vault-api',
+        'docker directory: /apps/hosted-fields',
+        'docker-compose directory: /',
+        'docker directory: /infra/k8s/overlays/local',
+      ]),
+    );
+  });
+});
+
+describe('the datastores of the local overlay', () => {
+  const documents = read('infra/k8s/overlays/local/datastores.yaml').split(/^---$/m);
+  const deployment = (name: string) => {
+    const found = documents.find(
+      (document) => document.includes('kind: Deployment') && document.includes(`name: ${name}\n`),
+    );
+    if (found === undefined) throw new Error(`no Deployment ${name}`);
+    return found.split('\n');
+  };
+  const settings = (text: string[]) =>
+    text.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
+
+  // The user and group are the ones the image creates for its server.
+  const DATASTORES = [
+    {
+      name: 'vault-postgres',
+      image: /^image: postgres:16-alpine@sha256:[0-9a-f]{64}$/,
+      user: 70,
+      group: 70,
+      writable: ['/var/lib/postgresql/data', '/var/run/postgresql'],
+    },
+    {
+      name: 'vault-redis',
+      image: /^image: redis:7-alpine@sha256:[0-9a-f]{64}$/,
+      user: 999,
+      group: 1000,
+      writable: ['/data'],
+    },
+  ];
+
+  it('are pinned by digest', () => {
+    for (const { name, image } of DATASTORES) {
+      const images = settings(deployment(name)).filter((line) => line.startsWith('image: '));
+      expect(images).toHaveLength(1);
+      expect(images[0]).toMatch(image);
+    }
+  });
+
+  it('run as the unprivileged user of their image, with the restrictions of the vault pods', () => {
+    for (const { name, user, group } of DATASTORES) {
+      const pod = deployment(name);
+      expect(settings(block(pod, '      securityContext:'))).toEqual([
+        'runAsNonRoot: true',
+        `runAsUser: ${user}`,
+        `runAsGroup: ${group}`,
+        'seccompProfile:',
+        'type: RuntimeDefault',
+      ]);
+      expect(settings(block(pod, '          securityContext:'))).toEqual([
+        'allowPrivilegeEscalation: false',
+        'readOnlyRootFilesystem: true',
+        'capabilities:',
+        'drop: [ALL]',
+        'seccompProfile:',
+        'type: RuntimeDefault',
+      ]);
+    }
+  });
+
+  it('get an emptyDir for each path their server writes to', () => {
+    for (const { name, writable } of DATASTORES) {
+      const pod = deployment(name);
+      const mounts = settings(block(pod, '          volumeMounts:')).map((line) => {
+        const mount = /^- \{ name: (\S+), mountPath: (\S+) \}$/.exec(line);
+        if (mount === null) throw new Error(`unexpected mount "${line}"`);
+        return { volume: mount[1], path: mount[2] };
+      });
+      expect(mounts.map((mount) => mount.path)).toEqual(writable);
+      expect(settings(block(pod, '      volumes:'))).toEqual(
+        mounts.map((mount) => `- { name: ${mount.volume}, emptyDir: {} }`),
+      );
+    }
+  });
+});

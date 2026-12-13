@@ -1,20 +1,39 @@
 import { randomBytes } from 'node:crypto';
 import type { Config } from '../config.js';
 import { type Kms, LocalKms } from '../crypto/kms.js';
-import { TransitKms } from '../crypto/transit-kms.js';
+import { type TransitAuth, TransitKms } from '../crypto/transit-kms.js';
 import { EnvelopeVaultProvider } from './envelope.js';
 import type { VaultProvider } from './provider.js';
 import { ProviderBackedVault } from './provider-backed.js';
 
+function transitAuth(config: Config): TransitAuth | null {
+  if (config.LOCKBOX_TRANSIT_AUTH === 'kubernetes') {
+    if (!config.LOCKBOX_TRANSIT_K8S_ROLE) return null;
+    return {
+      kind: 'kubernetes',
+      role: config.LOCKBOX_TRANSIT_K8S_ROLE,
+      mount: config.LOCKBOX_TRANSIT_K8S_MOUNT,
+      jwtPath: config.LOCKBOX_TRANSIT_K8S_JWT_PATH,
+    };
+  }
+  if (!config.LOCKBOX_TRANSIT_TOKEN) return null;
+  return { kind: 'token', token: config.LOCKBOX_TRANSIT_TOKEN };
+}
+
 function createKms(config: Config): Kms {
   if (config.LOCKBOX_KMS === 'transit') {
-    if (!config.LOCKBOX_TRANSIT_ADDR || !config.LOCKBOX_TRANSIT_TOKEN) {
-      throw new Error('transit KMS requires LOCKBOX_TRANSIT_ADDR and LOCKBOX_TRANSIT_TOKEN');
+    const auth = transitAuth(config);
+    if (!config.LOCKBOX_TRANSIT_ADDR || !auth) {
+      const credential =
+        config.LOCKBOX_TRANSIT_AUTH === 'kubernetes'
+          ? 'LOCKBOX_TRANSIT_K8S_ROLE'
+          : 'LOCKBOX_TRANSIT_TOKEN';
+      throw new Error(`transit KMS requires LOCKBOX_TRANSIT_ADDR and ${credential}`);
     }
     return new TransitKms({
       addr: config.LOCKBOX_TRANSIT_ADDR,
-      token: config.LOCKBOX_TRANSIT_TOKEN,
       keyName: config.LOCKBOX_TRANSIT_KEY_NAME,
+      auth,
     });
   }
   // No explicit secret => non-persistent (loadConfig enforces it), so an ephemeral key is safe.

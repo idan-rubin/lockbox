@@ -3,9 +3,13 @@ import type {
   CardRecord,
   CardVaultRef,
   MandateRecord,
+  NewApiKey,
   RevealTokenRecord,
   Store,
+  TenantStatus,
 } from './types.js';
+
+type StoredApiKey = Omit<ApiKeyRecord, 'tenantStatus'>;
 
 /**
  * In-memory store for development, tests, and CI. Single-threaded JS gives us trivially
@@ -13,18 +17,92 @@ import type {
  * tenant-scoped queries and conditional updates.
  */
 export class InMemoryStore implements Store {
-  private readonly apiKeys = new Map<string, ApiKeyRecord>();
+  private readonly apiKeys = new Map<string, StoredApiKey>();
+  private readonly tenants = new Map<string, { name: string; status: TenantStatus }>();
   private readonly cards = new Map<string, CardRecord>();
   private readonly mandates = new Map<string, MandateRecord>();
   private readonly revealTokens = new Map<string, RevealTokenRecord>();
 
   findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
-    return Promise.resolve(this.apiKeys.get(keyHash) ?? null);
+    const key = this.apiKeys.get(keyHash);
+    return Promise.resolve(key ? this.apiKeyRecord(key) : null);
   }
 
-  insertApiKey(key: ApiKeyRecord): Promise<void> {
-    this.apiKeys.set(key.keyHash, key);
+  findApiKeyById(id: string): Promise<ApiKeyRecord | null> {
+    const key = this.storedApiKey(id);
+    return Promise.resolve(key ? this.apiKeyRecord(key) : null);
+  }
+
+  listApiKeys(tenantId: string): Promise<ApiKeyRecord[]> {
+    const keys = [...this.apiKeys.values()]
+      .filter((key) => key.tenantId === tenantId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
+      .map((key) => this.apiKeyRecord(key));
+    return Promise.resolve(keys);
+  }
+
+  insertApiKey(key: NewApiKey): Promise<void> {
+    // The database refuses both with a unique index. Replacing the key would also clear its
+    // revocation.
+    if (this.apiKeys.has(key.keyHash) || this.storedApiKey(key.id)) {
+      return Promise.reject(new Error('an API key with this hash or id is already stored'));
+    }
+    this.apiKeys.set(key.keyHash, {
+      id: key.id,
+      tenantId: key.tenantId,
+      kind: key.kind,
+      keyHash: key.keyHash,
+      mode: key.mode,
+      createdAt: key.createdAt ?? new Date(),
+      revokedAt: null,
+      expiresAt: key.expiresAt ?? null,
+      allowedCidrs: key.allowedCidrs ? [...key.allowedCidrs] : null,
+    });
+    return this.ensureTenant(key.tenantId, key.tenantId);
+  }
+
+  revokeApiKey(id: string, at: Date): Promise<boolean> {
+    const key = this.storedApiKey(id);
+    if (!key || key.revokedAt) return Promise.resolve(false);
+    key.revokedAt = at;
+    return Promise.resolve(true);
+  }
+
+  setApiKeyExpiry(id: string, at: Date): Promise<boolean> {
+    const key = this.storedApiKey(id);
+    if (!key || (key.expiresAt && key.expiresAt.getTime() <= at.getTime())) {
+      return Promise.resolve(false);
+    }
+    key.expiresAt = at;
+    return Promise.resolve(true);
+  }
+
+  ensureTenant(id: string, name: string): Promise<void> {
+    if (!this.tenants.has(id)) this.tenants.set(id, { name, status: 'active' });
     return Promise.resolve();
+  }
+
+  setTenantStatus(id: string, status: TenantStatus): Promise<boolean> {
+    const tenant = this.tenants.get(id);
+    if (!tenant) return Promise.resolve(false);
+    tenant.status = status;
+    return Promise.resolve(true);
+  }
+
+  getTenantStatus(id: string): Promise<TenantStatus | null> {
+    return Promise.resolve(this.tenants.get(id)?.status ?? null);
+  }
+
+  private storedApiKey(id: string): StoredApiKey | undefined {
+    return [...this.apiKeys.values()].find((key) => key.id === id);
+  }
+
+  private apiKeyRecord(key: StoredApiKey): ApiKeyRecord {
+    return {
+      ...key,
+      allowedCidrs: key.allowedCidrs ? [...key.allowedCidrs] : null,
+      tenantStatus: this.tenants.get(key.tenantId)?.status ?? null,
+    };
   }
 
   insertCard(card: CardRecord): Promise<void> {
@@ -78,10 +156,22 @@ export class InMemoryStore implements Store {
     if (!card || card.tenantId !== tenantId || card.userId !== userId || !card.isActive) {
       return Promise.resolve(false);
     }
-    card.isActive = false;
-    card.isDefault = false;
-    card.vaultRef = '';
-    card.updatedAt = new Date();
+    Object.assign(card, {
+      isActive: false,
+      isDefault: false,
+      vaultRef: '',
+      last4: '',
+      expMonth: 0,
+      expYear: 0,
+      cardholderName: null,
+      email: null,
+      billingLine1: null,
+      billingCity: null,
+      billingState: null,
+      billingZip: null,
+      billingCountry: null,
+      updatedAt: new Date(),
+    } satisfies Partial<CardRecord>);
     return Promise.resolve(true);
   }
 
@@ -158,7 +248,58 @@ export class InMemoryStore implements Store {
     return Promise.resolve({ ...token });
   }
 
+  expireRevealTokens(tenantId: string, at: Date): Promise<number> {
+    const open = [...this.revealTokens.values()].filter(
+      (t) => t.tenantId === tenantId && !t.consumedAt && t.expiresAt.getTime() > at.getTime(),
+    );
+    for (const token of open) token.expiresAt = at;
+    return Promise.resolve(open.length);
+  }
+
+  purgeRevealTokens(cutoff: Date, limit: number): Promise<number> {
+    const doomed = oldestFirst(
+      [...this.revealTokens.values()].filter((t) => t.expiresAt.getTime() < cutoff.getTime()),
+      (t) => t.expiresAt,
+      limit,
+    );
+    for (const token of doomed) this.revealTokens.delete(token.tokenHash);
+    return Promise.resolve(doomed.length);
+  }
+
+  purgeMandates(cutoff: Date, limit: number): Promise<number> {
+    const named = new Set([...this.revealTokens.values()].map((t) => t.mandateId));
+    const doomed = oldestFirst(
+      [...this.mandates.values()].filter(
+        (m) => m.createdAt.getTime() < cutoff.getTime() && !named.has(m.id),
+      ),
+      (m) => m.createdAt,
+      limit,
+    );
+    for (const mandate of doomed) this.mandates.delete(mandate.id);
+    return Promise.resolve(doomed.length);
+  }
+
+  purgeInactiveCards(cutoff: Date, limit: number): Promise<number> {
+    const named = new Set<string | null | undefined>([
+      ...[...this.mandates.values()].map((m) => m.cardId),
+      ...[...this.revealTokens.values()].map((t) => t.cardId),
+    ]);
+    const doomed = oldestFirst(
+      [...this.cards.values()].filter(
+        (c) => !c.isActive && c.updatedAt.getTime() < cutoff.getTime() && !named.has(c.id),
+      ),
+      (c) => c.updatedAt,
+      limit,
+    );
+    for (const card of doomed) this.cards.delete(card.id);
+    return Promise.resolve(doomed.length);
+  }
+
   ping(): Promise<boolean> {
     return Promise.resolve(true);
   }
+}
+
+function oldestFirst<T>(rows: T[], age: (row: T) => Date, limit: number): T[] {
+  return rows.sort((a, b) => age(a).getTime() - age(b).getTime()).slice(0, limit);
 }

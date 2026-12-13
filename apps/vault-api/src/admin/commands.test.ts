@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { InMemoryAuditStore } from '../audit/store.js';
 import { type Kms, LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
 import { cardRecord } from '../store/test-cards.js';
@@ -7,7 +8,7 @@ import { panAad } from '../vault/aad.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
 import type { RevealInput, VaultProvider } from '../vault/provider.js';
 import { ProviderBackedVault } from '../vault/provider-backed.js';
-import { runAdmin } from './commands.js';
+import { runAdmin, USAGE } from './commands.js';
 
 const PAN = '4242424242424242';
 const TENANT = randomUUID();
@@ -67,12 +68,23 @@ function cards(count: number, kind: CardKind): CardKind[] {
   return Array.from({ length: count }, () => kind);
 }
 
-async function run(args: string[], store: InMemoryStore, vault: VaultProvider) {
+const NOW = new Date('2030-06-01T03:00:00.000Z');
+const DAY_MS = 86_400_000;
+
+async function run(
+  args: string[],
+  store: InMemoryStore,
+  vault: VaultProvider,
+  purge: { audit?: InMemoryAuditStore; retentionDays?: number } = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
   const code = await runAdmin(args, {
     store,
     vault,
+    audit: purge.audit ?? new InMemoryAuditStore(),
+    now: () => NOW,
+    retention: { retentionDays: purge.retentionDays ?? 90, auditRetentionDays: 400 },
     out: (line) => out.push(line),
     err: (line) => err.push(line),
   });
@@ -511,12 +523,100 @@ describe('admin rewrap-keys', () => {
   });
 });
 
+describe('admin purge', () => {
+  function expiredToken(daysAgo: number) {
+    const expiresAt = new Date(NOW.getTime() - daysAgo * DAY_MS);
+    return {
+      tokenHash: randomUUID(),
+      tenantId: TENANT,
+      userId: 'user-1',
+      mandateId: randomUUID(),
+      cardId: randomUUID(),
+      expiresAt,
+      consumedAt: null,
+      createdAt: expiresAt,
+    };
+  }
+
+  async function storeWithTokens() {
+    const store = new InMemoryStore();
+    const tokens = [expiredToken(91), expiredToken(2)];
+    for (const token of tokens) await store.insertRevealToken(token);
+    return { store, tokens };
+  }
+
+  it('deletes what is past its retention period and prints the counts on one line', async () => {
+    const { store, tokens } = await storeWithTokens();
+    const audit = new InMemoryAuditStore();
+    await audit.record({
+      tenantId: TENANT,
+      userId: 'user-1',
+      mandateId: null,
+      cardId: null,
+      event: 'card_saved',
+      outcome: 'success',
+      at: new Date(NOW.getTime() - 401 * DAY_MS),
+    });
+
+    const { code, out, err } = await run(['purge'], store, current, { audit });
+
+    expect(code).toBe(0);
+    expect(out).toEqual(['{"command":"purge","tokens":1,"mandates":0,"cards":0,"audit":1}']);
+    expect(err).toEqual([]);
+    expect(await store.getRevealToken(tokens[0]?.tokenHash ?? '')).toBeNull();
+    expect(await store.getRevealToken(tokens[1]?.tokenHash ?? '')).not.toBeNull();
+    expect(audit.events).toEqual([
+      expect.objectContaining({
+        event: 'data_purged',
+        actor: 'system',
+        reason: 'tokens=1,mandates=0,cards=0,audit=1',
+        at: NOW,
+      }),
+    ]);
+  });
+
+  it('keeps rows for the retention period it is given', async () => {
+    const { store } = await storeWithTokens();
+    const { report } = await run(['purge'], store, current, { retentionDays: 1 });
+    expect(report).toMatchObject({ command: 'purge', tokens: 2 });
+  });
+
+  it('runs with a vault provider whose references it cannot rewrap', async () => {
+    const opaque = new ProviderBackedVault({ baseUrl: 'https://vault.example', token: 'token' });
+    const { store } = await storeWithTokens();
+    const { code, report, err } = await run(['purge'], store, opaque);
+    expect(code).toBe(0);
+    expect(report).toMatchObject({ command: 'purge', tokens: 1 });
+    expect(err).toEqual([]);
+  });
+
+  it('fails when the store cannot be purged, and prints no counts', async () => {
+    const { store } = await storeWithTokens();
+    const failure = new Error('store unavailable');
+    store.purgeMandates = () => Promise.reject(failure);
+    const out: string[] = [];
+    await expect(
+      runAdmin(['purge'], {
+        store,
+        vault: current,
+        audit: new InMemoryAuditStore(),
+        now: () => NOW,
+        retention: { retentionDays: 90, auditRetentionDays: 400 },
+        out: (line) => out.push(line),
+        err: (line) => out.push(line),
+      }),
+    ).rejects.toBe(failure);
+    expect(out).toEqual([]);
+  });
+});
+
 describe('admin', () => {
   it('rejects a command it does not know', async () => {
     for (const args of [['drop-everything'], []]) {
       const { code, out, err } = await run(args, new InMemoryStore(), current);
       expect(code).toBe(2);
-      expect(err).toEqual(['usage: node dist/admin.js <verify-keys|rewrap-keys>']);
+      expect(err).toEqual([USAGE]);
+      expect(USAGE).toMatch(/^usage: node dist\/admin\.js <command>\n {2}verify-keys\n/);
       expect(out).toEqual([]);
     }
   });

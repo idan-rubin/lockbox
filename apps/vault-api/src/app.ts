@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
-import { apiError, LockboxErrorCode } from '@lockbox/types';
+import { apiError, LockboxErrorCode, LockboxHeaders } from '@lockbox/types';
 import Fastify, { type FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import {
@@ -12,8 +12,23 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
-import { type AuditStore, InMemoryAuditStore, LoggingAuditStore } from './audit/store.js';
-import { authenticate, authenticateBrowser } from './auth/context.js';
+import { AuthFailureLimiter } from './audit/auth-failures.js';
+import {
+  type AuditStore,
+  InMemoryAuditStore,
+  LoggingAuditStore,
+  recordBestEffort,
+  tokenHashPrefix,
+} from './audit/store.js';
+import {
+  authenticate,
+  authenticateBrowser,
+  authenticateSession,
+  headerString,
+  presentedBearerToken,
+  requireUserId,
+} from './auth/context.js';
+import { hashSecret } from './auth/keys.js';
 import {
   InMemorySessionRevocationStore,
   type SessionRevocationStore,
@@ -33,6 +48,17 @@ import type { Store } from './store/types.js';
 import { createVaultProvider } from './vault/factory.js';
 import { assertCardKeysConfigured } from './vault/key-check.js';
 
+// Sign-in failures with a key or a session this vault issued. Nobody can make these up, so the
+// budget of their address is the only limit on their audit rows.
+const KNOWN_CREDENTIAL = new Set([
+  'revoked_api_key',
+  'expired_api_key',
+  'source_not_allowed',
+  'tenant_not_active',
+  'session_revoked',
+  'session_key_inactive',
+]);
+
 export interface BuildAppOptions {
   config: Config;
   store?: Store;
@@ -45,7 +71,7 @@ export interface BuildAppOptions {
 
 declare module 'fastify' {
   interface FastifyContextConfig {
-    rateLimitAuth?: 'server' | 'browser';
+    rateLimitAuth?: 'server' | 'browser' | 'session';
   }
 }
 
@@ -60,16 +86,31 @@ async function rateLimitKey(
   if (!mode) return req.ip;
 
   try {
+    const now = clock();
     const auth =
       mode === 'server'
-        ? await authenticate(req, store)
-        : await authenticateBrowser(req, store, sessions, revocations, clock());
+        ? await authenticate(req, store, now)
+        : mode === 'session'
+          ? await authenticateSession(req, store, sessions, revocations, now)
+          : await authenticateBrowser(req, store, sessions, revocations, now);
     return auth.credential === 'api-key'
       ? `tenant:${auth.tenantId}`
       : `user:${JSON.stringify([auth.tenantId, auth.userId])}`;
   } catch (err) {
-    if (err instanceof AppError && err.statusCode === 401) return req.ip;
+    // A caller that is turned away is counted by address. The route answers it.
+    if (err instanceof AppError && (err.statusCode === 401 || err.statusCode === 403)) {
+      return req.ip;
+    }
     throw err;
+  }
+}
+
+/** The x-user-id the caller sent, when it is one the API would accept. */
+function presentedUserId(req: FastifyRequest): string | null {
+  try {
+    return requireUserId(req);
+  } catch {
+    return null;
   }
 }
 
@@ -93,6 +134,7 @@ export async function buildApp(options: BuildAppOptions) {
   const keyCheck = await assertCardKeysConfigured(store, vault);
   const sessions = new SessionSigner(
     config.LOCKBOX_SESSION_SECRET ?? randomBytes(32).toString('hex'),
+    config.LOCKBOX_SESSION_PREVIOUS_SECRET,
   );
   const revocations = options.revocations ?? new InMemorySessionRevocationStore();
 
@@ -111,14 +153,18 @@ export async function buildApp(options: BuildAppOptions) {
   }
 
   const audit = new LoggingAuditStore(options.audit ?? new InMemoryAuditStore(), app.log);
+  const authFailures = new AuthFailureLimiter(clock);
   const service = new VaultService({
     store,
     vault,
     cvv,
     audit,
+    authFailures,
     clock,
     cvvTtlMinutes: config.LOCKBOX_CVV_TTL_MINUTES,
     revealTokenTtlSeconds: config.LOCKBOX_REVEAL_TOKEN_TTL_SECONDS,
+    maxCardsPerUser: config.LOCKBOX_MAX_CARDS_PER_USER,
+    revealDailyCap: config.LOCKBOX_REVEAL_DAILY_CAP,
     logger: app.log,
   });
 
@@ -176,8 +222,36 @@ export async function buildApp(options: BuildAppOptions) {
     done(null, payload);
   });
 
-  app.setErrorHandler((err, req, reply) => {
+  // Reveal token errors carry no reason: the service has already recorded those reveals.
+  async function recordAuthFailure(req: FastifyRequest, reason: string): Promise<void> {
+    const recorded = authFailures.allowRow(req.ip, KNOWN_CREDENTIAL.has(reason));
+    req.log.warn(
+      { reason, ip: req.ip, requestId: req.id, recorded, unrecorded: authFailures.unrecorded },
+      'auth_failed',
+    );
+    if (!recorded) return;
+    const token = presentedBearerToken(req) ?? headerString(req, LockboxHeaders.Session);
+    await recordBestEffort(audit, {
+      tenantId: null,
+      userId: null,
+      presentedUserId: presentedUserId(req),
+      mandateId: null,
+      cardId: null,
+      event: 'auth_failed',
+      outcome: 'failure',
+      reason,
+      tokenHashPrefix: token ? tokenHashPrefix(hashSecret(token)) : null,
+      requesterIp: req.ip,
+      requestId: req.id,
+      at: clock(),
+    });
+  }
+
+  app.setErrorHandler(async (err, req, reply) => {
     if (err instanceof AppError) {
+      if (err.reason && (err.statusCode === 401 || err.statusCode === 403)) {
+        await recordAuthFailure(req, err.reason);
+      }
       return reply.code(err.statusCode).send(apiError(err.code, err.message));
     }
     if (hasZodFastifySchemaValidationErrors(err)) {
@@ -196,14 +270,15 @@ export async function buildApp(options: BuildAppOptions) {
     store,
     sessions,
     revocations,
+    audit,
     clock,
     sessionTtlSeconds: config.LOCKBOX_SESSION_TTL_SECONDS,
   };
 
-  await app.register(healthRoutes(vault, store, cvv));
+  await app.register(healthRoutes(vault, store, cvv, clock));
   await app.register(publicV2Routes(routeDeps));
   await app.register(iframeRoutes(routeDeps));
 
   await app.ready();
-  return { app, store, service, vault, sessions, revocations, audit };
+  return { app, store, service, vault, sessions, revocations, audit, authFailures };
 }

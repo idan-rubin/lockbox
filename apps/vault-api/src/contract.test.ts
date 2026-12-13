@@ -14,79 +14,19 @@ import { InMemoryAuditStore } from './audit/store.js';
 import type { SessionRevocationStore } from './auth/session-revocation.js';
 import {
   buildTestApp,
+  createMandate,
+  FailingAuditStore,
   makeClock,
   PUBLIC_KEY,
+  requestRevealToken,
+  reveal,
   SECRET_KEY,
-  type TestClock,
+  SECRET_KEY_ID,
+  setupRevealableCard,
+  skHeaders,
+  tokenize,
   USER_ID,
 } from './test-helpers.js';
-
-type TestApp = Awaited<ReturnType<typeof buildTestApp>>['app'];
-
-const skHeaders = { 'x-api-key': SECRET_KEY, 'x-user-id': USER_ID };
-
-function tokenize(
-  app: TestApp,
-  overrides: Record<string, unknown> = {},
-  headers: Record<string, string> = skHeaders,
-) {
-  return app.inject({
-    method: 'POST',
-    url: '/api/iframe/tokenize',
-    headers,
-    payload: {
-      card_number: '4242424242424242',
-      card_exp: '12/30',
-      cvv: '123',
-      card_holder: 'Jane Doe',
-      email: 'jane@example.com',
-      billing: { zip_code: '94105' },
-      ...overrides,
-    },
-  });
-}
-
-function createMandate(app: TestApp) {
-  return app.inject({
-    method: 'POST',
-    url: '/api/v2/mandate/create',
-    headers: skHeaders,
-    payload: {
-      product: 'Donation',
-      price: 50,
-      currency: 'USD',
-      merchant: 'example.org',
-      merchant_link: 'https://example.org',
-      product_description: 'Monthly donation',
-      mode: 'test',
-    },
-  });
-}
-
-function requestRevealToken(app: TestApp, mandateId: string) {
-  return app.inject({
-    method: 'POST',
-    url: '/api/v2/wallet/request_card_reveal_token',
-    headers: skHeaders,
-    payload: { mandate_id: mandateId },
-  });
-}
-
-function reveal(app: TestApp, token: string, remoteAddress?: string) {
-  return app.inject({
-    method: 'GET',
-    url: '/api/v2/wallet/reveal_card_details',
-    headers: { authorization: `Bearer ${token}`, 'x-user-id': USER_ID },
-    remoteAddress,
-  });
-}
-
-async function setupRevealableCard(clock?: TestClock) {
-  const built = await buildTestApp(clock ?? makeClock());
-  const tok = (await tokenize(built.app)).json<TokenizeResponse>();
-  const mandate = (await createMandate(built.app)).json<CreateMandateResponse>();
-  return { ...built, cardId: tok.paymentMethod.id, mandateId: mandate.mandate_id };
-}
 
 describe('vault-api contract', () => {
   it('runs the full tokenize -> reveal round trip in the legacy wire shape', async () => {
@@ -170,7 +110,7 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
-  it('crypto-shreds the card on delete', async () => {
+  it('clears the stored record of a card on delete', async () => {
     const { app, cardId, mandateId } = await setupRevealableCard();
     const del = await app.inject({
       method: 'DELETE',
@@ -263,23 +203,20 @@ describe('vault-api contract', () => {
     await app.close();
   });
 
-  it('still returns the card when the success-audit write fails (best-effort audit)', async () => {
-    const failing = {
-      recordReveal: (r: { event: string }) =>
-        r.event === 'reveal_succeeded'
-          ? Promise.reject(new Error('audit down'))
-          : Promise.resolve(),
-    };
-    const built = await buildTestApp(makeClock(), failing);
-    (await tokenize(built.app)).json<TokenizeResponse>();
-    const mandate = (await createMandate(built.app)).json<CreateMandateResponse>();
+  it('returns 503 and no card data when the audit row of a successful reveal cannot be written', async () => {
+    const failing = new FailingAuditStore((event) => event === 'reveal_succeeded');
+    const { app, mandateId } = await setupRevealableCard(makeClock(), failing);
     const { reveal_token } = (
-      await requestRevealToken(built.app, mandate.mandate_id)
+      await requestRevealToken(app, mandateId)
     ).json<RequestRevealTokenResponse>();
-    const res = await reveal(built.app, reveal_token);
-    expect(res.statusCode).toBe(200);
-    expect(res.json<RevealCardDetailsResponse>().card_number).toBe('4242424242424242');
-    await built.app.close();
+    const res = await reveal(app, reveal_token);
+    expect(res.statusCode).toBe(503);
+    expect(res.json<ApiError>()).toEqual({
+      error: { code: 'service_unavailable', message: 'Service temporarily unavailable.' },
+    });
+    expect(res.body).not.toContain('4242424242424242');
+    expect(failing.events.map((e) => e.event)).not.toContain('reveal_succeeded');
+    await app.close();
   });
 
   it('binds a mandate to a specific card and rejects an unknown card_id', async () => {
@@ -510,10 +447,12 @@ describe('vault-api contract', () => {
     const { app, sessions, clock } = await buildTestApp();
     const url = '/api/v2/wallet/payment-methods';
     const previous = {
-      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, SECRET_KEY_ID, 900, clock.now())
+        .token,
     };
     const renewed = {
-      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, 900, clock.now()).token,
+      'x-lockbox-session': sessions.mint('tenant-a', USER_ID, SECRET_KEY_ID, 900, clock.now())
+        .token,
     };
     const first = await app.inject({ method: 'GET', url, headers: renewed });
     expect(first.headers['x-ratelimit-remaining']).toBe('99');

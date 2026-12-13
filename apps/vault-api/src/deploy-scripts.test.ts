@@ -1,320 +1,24 @@
-import { spawnSync } from 'node:child_process';
-import {
-  appendFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  FIELDS_DIGEST,
+  REPO_ROOT,
+  RUNNING,
+  VALUES,
+  VAULT_DIGEST,
+  type Values,
+  appliedHash,
+  appliedSecret,
+  b64,
+  changedNothing,
+  cleanup,
+  sandbox,
+} from './deploy-sandbox.js';
 
-// Runs scripts/deploy.sh against stand-ins for docker, kubectl, kustomize and curl, inside a
-// throwaway copy of the scripts and manifests. Nothing is built, pushed or applied.
+// Runs scripts/deploy.sh against the stand-ins of deploy-sandbox.ts.
 
-const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-const VAULT_DIGEST = `sha256:${'1'.repeat(64)}`;
-const FIELDS_DIGEST = `sha256:${'2'.repeat(64)}`;
-const NO_CARDS =
-  '{"command":"verify-keys","total":0,"current":0,"previous":0,"unknown":0,"unreadable":0,"unknownKeyIds":[]}';
-
-const STUBS: Record<string, string[]> = {
-  // Keeps lockbox-secrets as one file per key under live-secret/ and treats it as the cluster
-  // does: apply drops only the keys an earlier apply wrote, a remove of a missing key fails,
-  // and a resource that is not there is an error unless --ignore-not-found is given.
-  kubectl: [
-    '#!/usr/bin/env bash',
-    'printf "kubectl %s\\n" "$*" >> "$STUB_DIR/calls.log"',
-    'live="$STUB_DIR/live-secret"',
-    'fail() { echo "kubectl stand-in: $1" >&2; exit 1; }',
-    'absent() { case " $1 " in *" --ignore-not-found "*) exit 0 ;; esac; fail "not found"; }',
-    'case " $* " in',
-    '  *" get secret "*)',
-    '    case "${STUB_GET_SECRET_FAIL:-}:$*" in',
-    '      :*) ;;',
-    '      keys:*"{{\\$k}}={{\\$v}}"*) ;;',
-    '      *) fail "cannot reach the cluster" ;;',
-    '    esac',
-    '    if [ -n "${STUB_SECRET_LINES+set}" ]; then printf "%s" "$STUB_SECRET_LINES"; exit 0; fi',
-    '    [ -n "$(ls -A "$live")" ] || absent "$*"',
-    '    for file in "$live"/*; do',
-    '      case "$*" in',
-    '        *"{{\\$k}}={{\\$v}}"*)',
-    '          printf "%s=%s\\n" "${file##*/}" "$(base64 < "$file" | tr -d "\\n")"',
-    '          ;;',
-    '        *) printf "%s\\n" "${file##*/}" ;;',
-    '      esac',
-    '    done',
-    '    ;;',
-    // Lists a pod that is not running, or one that is shutting down, first unless the caller
-    // filters them out.
-    '  *" get pods "*)',
-    '    case "$*" in',
-    '      *--field-selector=status.phase=Running*) ;;',
-    '      *) printf "vault-api-pending\\n" ;;',
-    '    esac',
-    '    case "$*" in',
-    '      *"{{if not .metadata.deletionTimestamp}}"*) ;;',
-    '      *) printf "vault-api-terminating\\n" ;;',
-    '    esac',
-    '    printf "%s" "${STUB_PODS-vault-api-live\nvault-api-second\n}"',
-    '    ;;',
-    // STUB_LIVE_KMS unset: no vault-api Deployment. Empty: one that does not set LOCKBOX_KMS.
-    '  *" get deploy "*)',
-    '    [ -z "${STUB_GET_DEPLOY_FAIL:-}" ] || fail "cannot reach the cluster"',
-    '    [ -n "${STUB_LIVE_KMS+set}" ] || absent "$*"',
-    '    printf "deployment=vault-api\\nNODE_ENV=development\\n"',
-    '    provider="${STUB_LIVE_PROVIDER-envelope}"',
-    '    [ -z "$provider" ] || printf "LOCKBOX_VAULT_PROVIDER=%s\\n" "$provider"',
-    '    [ -z "$STUB_LIVE_KMS" ] || printf "LOCKBOX_KMS=%s\\n" "$STUB_LIVE_KMS"',
-    '    ;;',
-    '  *" create "*) printf "created: %s\\n" "$*" ;;',
-    '  *" apply -f - "*)',
-    '    manifest="$(cat)"',
-    '    printf "# apply -f -\\n%s\\n" "$manifest" >> "$STUB_DIR/applied.log"',
-    '    case "$manifest" in *"kind: Secret"*) ;; *) exit 0 ;; esac',
-    '    touch "$STUB_DIR/applied-keys"',
-    '    while IFS= read -r key; do',
-    '      case "$manifest" in *"  \\"$key\\": "*) ;; *) rm -f "$live/$key" ;; esac',
-    '    done < "$STUB_DIR/applied-keys"',
-    '    : > "$STUB_DIR/applied-keys"',
-    '    entry="^  \\"([A-Za-z0-9_.-]+)\\": \\"([A-Za-z0-9+/=]*)\\"\\$"',
-    '    data=""',
-    '    while IFS= read -r line; do',
-    '      if [ "$line" = "data:" ]; then data=1; continue; fi',
-    '      [ -n "$data" ] || continue',
-    '      [[ "$line" =~ $entry ]] || fail "data holds a line that is not \\"KEY\\": \\"base64\\""',
-    '      printf "%s" "${BASH_REMATCH[2]}" | base64 --decode > "$live/${BASH_REMATCH[1]}" \\',
-    '        || fail "data.${BASH_REMATCH[1]} is not base64"',
-    '      printf "%s\\n" "${BASH_REMATCH[1]}" >> "$STUB_DIR/applied-keys"',
-    '    done <<< "$manifest"',
-    '    ;;',
-    '  *" apply -k "*)',
-    '    { printf "# apply -k\\n"; cat "${@: -1}/kustomization.yaml" "${@: -1}/config-hash.yaml"; } \\',
-    '      >> "$STUB_DIR/applied.log" 2>/dev/null',
-    '    [ -z "${STUB_APPLY_K_FAIL:-}" ] || fail "the workloads were refused"',
-    '    ;;',
-    '  *" patch secret "*)',
-    '    args="$*"',
-    '    key="${args##*/data/}"',
-    '    key="${key%%\\"*}"',
-    '    [ -f "$live/$key" ] || fail "the path /data/$key does not exist"',
-    '    rm "$live/$key"',
-    '    ;;',
-    // STUB_ROLLOUT_FAIL names the Deployment whose rollout does not finish.
-    '  *" rollout status "*)',
-    '    case "$*" in',
-    '      *"deploy/${STUB_ROLLOUT_FAIL:-none} "*) fail "timed out waiting for the condition" ;;',
-    '    esac',
-    '    ;;',
-    // STUB_VERIFY_FAIL: "after-rollout" fails verify-keys only once the rollout was waited for.
-    '  *" exec "*)',
-    '    case " $* " in *" -i "*) cat > "$STUB_DIR/exec-stdin.log" ;; esac',
-    '    case "$*" in *verify-keys*) ;; *) exit 0 ;; esac',
-    '    cat "$STUB_DIR/verify-report"',
-    '    case "${STUB_VERIFY_FAIL:-}" in',
-    '      "") ;;',
-    '      after-rollout)',
-    '        ! grep -q "rollout status deploy/hosted-fields" "$STUB_DIR/calls.log" || exit 1',
-    '        ;;',
-    '      *) exit 1 ;;',
-    '    esac',
-    '    ;;',
-    'esac',
-    'exit 0',
-  ],
-  docker: [
-    '#!/usr/bin/env bash',
-    'printf "docker %s\\n" "$*" >> "$STUB_DIR/calls.log"',
-    'ref="${@: -1}"',
-    `case "$ref" in *vault-api*) digest=${VAULT_DIGEST} ;; *) digest=${FIELDS_DIGEST} ;; esac`,
-    'case "$1" in',
-    '  push) echo "${ref##*:}: digest: $digest size: 1234" ;;',
-    // Docker lists Docker Hub images without the registry host.
-    '  inspect)',
-    '    repo="${ref%:*}"',
-    '    repo="${repo#index.docker.io/}"',
-    '    echo "${repo#docker.io/}@$digest"',
-    '    ;;',
-    'esac',
-    'exit 0',
-  ],
-  kustomize: [
-    '#!/usr/bin/env bash',
-    'printf "kustomize %s\\n" "$*" >> "$STUB_DIR/calls.log"',
-    '[ -z "${STUB_KUSTOMIZE_FAIL:-}" ] || exit 1',
-    'printf "# pinned %s\\n" "$*" >> kustomization.yaml',
-  ],
-  // Nothing answers before the port-forward is up. The deploy starts that in the background.
-  curl: [
-    '#!/usr/bin/env bash',
-    'printf "curl %s\\n" "$*" >> "$STUB_DIR/calls.log"',
-    'for _ in $(seq 1 250); do',
-    '  if grep -q " port-forward " "$STUB_DIR/calls.log"; then exit 0; fi',
-    '  sleep 0.02',
-    'done',
-    'exit 7',
-  ],
-  // The real base64, unless a test makes decoding fail.
-  base64: [
-    '#!/usr/bin/env bash',
-    'case "${STUB_DECODE_FAIL:-} $*" in',
-    '  "1 --decode"|"1 -d") echo "base64: invalid input" >&2; exit 1 ;;',
-    'esac',
-    'PATH="${PATH#*:}"',
-    'exec base64 "$@"',
-  ],
-};
-
-const COMMON = {
-  REGISTRY: 'acme',
-  VAULT_HOST: 'vault.example.test',
-  FIELDS_HOST: 'fields.example.test',
-  ALLOWED_ORIGINS: 'https://app.example.test',
-};
-
-const VALUES = {
-  local: {
-    ...COMMON,
-    DATABASE_URL: 'postgresql://lockbox:lockbox@vault-postgres:5432/lockbox',
-    REDIS_URL: 'redis://vault-redis:6379',
-  },
-  prod: {
-    ...COMMON,
-    DATABASE_URL: 'postgresql://vault:pw@db.example.test:5432/lockbox?sslmode=verify-full',
-    REDIS_URL: 'rediss://:pw@cache.example.test:6379',
-    LOCKBOX_TRANSIT_ADDR: 'https://transit.example.test:8200',
-    LOCKBOX_TRANSIT_TOKEN: 'transit-token',
-    LOCKBOX_TRUST_PROXY: '10.42.0.7/32',
-    VAULT_EGRESS: '10.0.1.5/32:5432 10.0.1.6/32:6379 10.0.2.10/32:8200',
-  },
-} as const;
-
-type Values = Record<string, string | undefined>;
-
-const sandboxes: string[] = [];
-afterEach(() => {
-  for (const dir of sandboxes.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-function sandbox() {
-  const root = mkdtempSync(join(tmpdir(), 'lockbox-deploy-'));
-  sandboxes.push(root);
-  const repo = join(root, 'repo');
-  const stub = join(root, 'stub');
-  const temp = join(root, 'tmp');
-  mkdirSync(join(repo, 'scripts'), { recursive: true });
-  mkdirSync(join(stub, 'bin'), { recursive: true });
-  mkdirSync(join(stub, 'live-secret'));
-  mkdirSync(temp);
-  for (const name of ['deploy.sh', 'seed-tenant.sh']) {
-    cpSync(join(REPO_ROOT, 'scripts', name), join(repo, 'scripts', name));
-  }
-  cpSync(join(REPO_ROOT, 'infra/k8s'), join(repo, 'infra/k8s'), { recursive: true });
-  // As in the repository, the operator's values file is not a change to commit.
-  cpSync(join(REPO_ROOT, '.gitignore'), join(repo, '.gitignore'));
-  for (const [name, lines] of Object.entries(STUBS)) {
-    writeFileSync(join(stub, 'bin', name), `${lines.join('\n')}\n`, { mode: 0o755 });
-  }
-  writeFileSync(join(stub, 'verify-report'), `${NO_CARDS}\n`);
-
-  const identity = ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid'];
-  for (const args of [
-    ['init', '-q'],
-    ['add', '-A'],
-    ['commit', '-q', '-m', 'init'],
-  ]) {
-    const done = spawnSync('git', [...identity, '-c', 'commit.gpgsign=false', ...args], {
-      cwd: repo,
-      encoding: 'utf8',
-    });
-    if (done.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${done.stderr}`);
-  }
-
-  const read = (name: string) =>
-    existsSync(join(stub, name)) ? readFileSync(join(stub, name), 'utf8') : '';
-
-  return {
-    repo,
-    overlay: (env: 'local' | 'prod') => join(repo, 'infra/k8s/overlays', env, 'kustomization.yaml'),
-    hashPatch: (env: 'local' | 'prod') => join(repo, 'infra/k8s/overlays', env, 'config-hash.yaml'),
-    /** Puts keys into the cluster's lockbox-secrets, as something other than an apply would. */
-    liveSecret(values: Record<string, string>) {
-      for (const [key, value] of Object.entries(values)) {
-        writeFileSync(join(stub, 'live-secret', key), value);
-      }
-    },
-    /** What the cluster's lockbox-secrets holds now. */
-    secret(): Record<string, string> {
-      const dir = join(stub, 'live-secret');
-      return Object.fromEntries(
-        readdirSync(dir).map((key) => [key, readFileSync(join(dir, key), 'utf8')]),
-      );
-    },
-    /** The operator's scripts/values.<env>.env. */
-    valuesFile(env: 'local' | 'prod', text: string) {
-      writeFileSync(join(repo, 'scripts', `values.${env}.env`), text);
-    },
-    /** Temporary files a deploy left behind. */
-    leftovers: () => readdirSync(temp),
-    verifyReport(report: Record<string, unknown>) {
-      writeFileSync(join(stub, 'verify-report'), `${JSON.stringify(report)}\n`);
-    },
-    deploy(env: 'local' | 'prod', extra: Values = {}) {
-      for (const log of ['calls.log', 'applied.log', 'exec-stdin.log']) {
-        rmSync(join(stub, log), { force: true });
-      }
-      const done = spawnSync('bash', ['scripts/deploy.sh', env], {
-        cwd: repo,
-        encoding: 'utf8',
-        env: {
-          PATH: `${join(stub, 'bin')}:${process.env.PATH ?? ''}`,
-          HOME: root,
-          TMPDIR: temp,
-          STUB_DIR: stub,
-          ...VALUES[env],
-          ...extra,
-        },
-      });
-      return {
-        status: done.status,
-        output: `${done.stdout}${done.stderr}`,
-        calls: read('calls.log'),
-        applied: read('applied.log'),
-        execStdin: read('exec-stdin.log'),
-      };
-    },
-  };
-}
-
-const changedNothing = (calls: string) => !/ apply | patch |docker |kustomize /.test(calls);
-const b64 = (value: string) => Buffer.from(value).toString('base64');
-
-/** The data of the lockbox-secrets manifest a deploy applied, base64 as it was sent. */
-function appliedSecret(applied: string): Record<string, string> {
-  const manifest = applied.split(/^# apply .*$/m).find((doc) => doc.includes('kind: Secret'));
-  return Object.fromEntries(
-    [...(manifest ?? '').matchAll(/^ {2}"([^"]+)": "([^"]*)"$/gm)].map(
-      ([, key = '', value = '']) => [key, value] as const,
-    ),
-  );
-}
-
-/** The config hash a deploy rolled the vault out with. */
-const appliedHash = (applied: string) =>
-  /lockbox\/config-hash: "([0-9a-f]{16})"/.exec(applied)?.[1];
-
-/** The vault-api Deployment the cluster runs: its key custody. */
-const RUNNING = {
-  local: { STUB_LIVE_KMS: 'local' },
-  transit: { STUB_LIVE_KMS: 'transit' },
-} as const;
+afterEach(cleanup);
 
 describe('deploy.sh', { timeout: 60_000 }, () => {
   it('pins both images by the digest of what was pushed', () => {
@@ -399,7 +103,7 @@ describe('deploy.sh', { timeout: 60_000 }, () => {
   it('pushes both images before it changes anything in the cluster', () => {
     const run = sandbox().deploy('prod');
     expect(run.status).toBe(0);
-    expect(run.calls.indexOf('kubectl apply')).toBeGreaterThan(
+    expect(run.calls.indexOf('kubectl --context prod-cluster apply')).toBeGreaterThan(
       run.calls.lastIndexOf('docker push'),
     );
   });
@@ -422,8 +126,8 @@ describe('deploy.sh', { timeout: 60_000 }, () => {
   it('restarts the vault when a setting changes and not when none does', () => {
     const box = sandbox();
     box.liveSecret({
-      LOCKBOX_SESSION_SECRET: 'a-live-session-secret',
-      LOCKBOX_KMS_SECRET: 'a-live-local-key',
+      LOCKBOX_SESSION_SECRET: 'a-live-session-secret-of-the-cluster',
+      LOCKBOX_KMS_SECRET: 'a-live-local-key-of-the-local-cluster',
     });
     const configHash = (extra: Values = {}) => {
       const { status, applied } = box.deploy('local', extra);
@@ -635,7 +339,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
     const carried = {
       LOCKBOX_KMS_SECRET: 'the-live-local-key\n',
       LOCKBOX_KMS_KEY_ID: 'legacy\n',
-      LOCKBOX_SESSION_SECRET: 'a-live-session-secret\n\n',
+      LOCKBOX_SESSION_SECRET: 'a-live-session-secret-of-the-cluster\n\n',
     };
     box.liveSecret({ ...sameDatabase, ...carried });
 
@@ -660,10 +364,11 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
   });
 
   it('keeps every secret out of the arguments of kubectl and docker', () => {
-    const databaseUrl = 'postgresql://vault:a-database-password@db.example.test:5432/lockbox';
+    const databaseUrl =
+      'postgresql://vault:a-database-password@db.example.test:5432/lockbox?sslmode=verify-full';
     const held = {
       DATABASE_URL: databaseUrl,
-      LOCKBOX_SESSION_SECRET: 'a-live-session-secret',
+      LOCKBOX_SESSION_SECRET: 'a-live-session-secret-of-the-cluster',
       LOCKBOX_KMS_SECRET: 'the-live-local-key',
     };
     const given = {
@@ -767,7 +472,7 @@ describe('deploy.sh lockbox-secrets', { timeout: 60_000 }, () => {
     const box = sandbox();
     box.liveSecret({
       ...sameDatabase,
-      LOCKBOX_SESSION_SECRET: 'a-live-session-secret',
+      LOCKBOX_SESSION_SECRET: 'a-live-session-secret-of-the-cluster',
       LOCKBOX_KMS_PREVIOUS_SECRET: 'the-old-key',
       LOCKBOX_KMS_PREVIOUS_KEY_ID: 'local-dev',
     });
@@ -1021,7 +726,11 @@ describe('deploy.sh prod over a running vault', { timeout: 60_000 }, () => {
     const run = box.deploy('prod', retire);
 
     expect(run.status).toBe(0);
-    expect(run.calls.match(/node dist\/admin\.js verify-keys/g)).toHaveLength(2);
+    expect(
+      run.calls.match(
+        /^kubectl --context prod-cluster exec .* node dist\/admin\.js verify-keys$/gm,
+      ),
+    ).toHaveLength(2);
     expect(run.calls.lastIndexOf('node dist/admin.js verify-keys')).toBeGreaterThan(
       run.calls.indexOf('rollout status deploy/hosted-fields'),
     );
@@ -1160,7 +869,12 @@ describe('deploy.sh prod network policy', { timeout: 60_000 }, () => {
 
   it('accepts ranges and ports at the edges of what the cluster takes', () => {
     const box = sandbox();
-    for (const value of ['10.0.0.0/8:1', '255.255.255.255/32:65535', '::1/128:443', 'fd00::/8:1']) {
+    for (const value of [
+      '10.0.0.0/8:1',
+      '255.255.255.255/32:65535',
+      '::1/128:443',
+      'fd00::/32:1',
+    ]) {
       const run = box.deploy('prod', { VAULT_EGRESS: value });
       expect(run.status).toBe(0);
       expect(run.applied).toContain(`cidr: "${value.slice(0, value.lastIndexOf(':'))}"\n`);
@@ -1255,6 +969,7 @@ describe('production examples', () => {
     );
     const placeholders = shipped.filter(([name]) => !DEFAULTS.includes(name));
     expect(placeholders.map(([name]) => name)).toEqual([
+      'LOCKBOX_KUBE_CONTEXT',
       'VAULT_HOST',
       'FIELDS_HOST',
       'ALLOWED_ORIGINS',

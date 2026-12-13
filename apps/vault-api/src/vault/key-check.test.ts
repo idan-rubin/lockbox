@@ -18,7 +18,7 @@ const before = new EnvelopeVaultProvider(oldKms);
 const current = new EnvelopeVaultProvider(newKms);
 const withPrevious = new EnvelopeVaultProvider(newKms, [oldKms]);
 
-type Field = 'c' | 'w' | 'k';
+type Field = 'c' | 'w' | 'k' | 't';
 
 function bundle(vaultRef: string): Partial<Record<Field, string>> {
   return JSON.parse(Buffer.from(vaultRef, 'base64url').toString('utf8')) as Partial<
@@ -35,6 +35,11 @@ function damage(vaultRef: string, field: 'c' | 'w'): string {
   const bytes = Buffer.from(damaged[field] ?? '', 'base64');
   bytes[0] = (bytes[0] ?? 0) ^ 0xff;
   return reference({ ...damaged, [field]: bytes.toString('base64') });
+}
+
+/** The reference with a tag of another size than this vault writes. */
+function shortTag(vaultRef: string): string {
+  return reference({ ...bundle(vaultRef), t: randomBytes(12).toString('base64') });
 }
 
 /** Card ids that sort the way `n` does, which is the order the store pages them in. */
@@ -183,6 +188,23 @@ describe('assertCardKeysConfigured', () => {
       });
     });
 
+    it('starts when three cards have a tag of another size and data keys that unwrap', async () => {
+      const store = new InMemoryStore();
+      const stored: string[] = [];
+      for (let n = 0; n < 3; n += 1) {
+        stored.push(await addCard(store, wrappedBy, orderedId(n), shortTag));
+      }
+      await expect(assertCardKeysConfigured(store, withPrevious)).resolves.toEqual({
+        cards: 3,
+        unparseable: 0,
+      });
+      for (const [n, vaultRef] of stored.entries()) {
+        await expect(
+          withPrevious.reveal({ tenantId: TENANT, vaultRef, aad: panAad(TENANT, orderedId(n)) }),
+        ).rejects.toThrow('Vault bundle has an unexpected nonce or tag length');
+      }
+    });
+
     it('starts when the first card has a damaged data key and a later one unwraps', async () => {
       const store = new InMemoryStore();
       await addCard(store, wrappedBy, orderedId(0), (ref) => damage(ref, 'w'));
@@ -236,6 +258,22 @@ describe('assertCardKeysConfigured', () => {
       await expect(assertCardKeysConfigured(store, vault)).rejects.toThrow(refusal);
       expect(list).not.toHaveBeenCalled();
     });
+  });
+
+  it('names the settings to check, with both ways to sign in to Transit', async () => {
+    const kms: Kms = {
+      keyId: 'new',
+      wrap: () => Promise.reject(new Error('transit encrypt failed (403)')),
+      unwrap: (wrapped) => newKms.unwrap(wrapped),
+    };
+    await expect(
+      assertCardKeysConfigured(new InMemoryStore(), new EnvelopeVaultProvider(kms)),
+    ).rejects.toThrow(
+      'This vault cannot wrap and unwrap a data key with its current key. ' +
+        'Check the key service settings: LOCKBOX_KMS, and for Transit LOCKBOX_TRANSIT_ADDR, ' +
+        'LOCKBOX_TRANSIT_KEY_NAME and LOCKBOX_TRANSIT_AUTH with either LOCKBOX_TRANSIT_TOKEN ' +
+        'or LOCKBOX_TRANSIT_K8S_ROLE.',
+    );
   });
 
   it('keeps the key service error as the cause of its refusal', async () => {

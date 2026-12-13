@@ -1,9 +1,11 @@
 import { once } from 'node:events';
 import { type AddressInfo, createServer, type Socket } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app.js';
 import { type Backends, createBackends } from './backends.js';
 import { loadConfig } from './config.js';
+import { RedisErrorLog } from './logging.js';
 
 const PATIENCE_MS = 4000;
 const SLOW_TEST_MS = 15_000;
@@ -91,7 +93,7 @@ async function outcome<T>(work: Promise<T>): Promise<T | 'failed' | 'pending'> {
   }
 }
 
-function configFor(redis: FakeRedis) {
+function configFor(redis: Pick<FakeRedis, 'url'>) {
   return loadConfig({
     NODE_ENV: 'test',
     LOCKBOX_VAULT_PROVIDER: 'envelope',
@@ -152,7 +154,7 @@ describe('createBackends with a Redis that stops answering', () => {
       });
       const status = (url: string) => app.inject({ method: 'GET', url }).then((r) => r.statusCode);
       expect(await outcome(status('/healthz'))).toBe(200);
-      expect(await outcome(status('/readyz'))).toBe(500);
+      expect(await outcome(status('/readyz'))).toBe(503);
       await app.close();
     },
     SLOW_TEST_MS,
@@ -175,6 +177,86 @@ describe('createBackends with a Redis that stops answering', () => {
     async () => {
       const connected = await connect(silent);
       expect(await outcome(connected.dispose().then(() => 'closed'))).toBe('closed');
+    },
+    SLOW_TEST_MS,
+  );
+});
+
+describe('createBackends with a Redis that turns the client away', () => {
+  let redis: FakeRedis | undefined;
+  let backends: Backends | undefined;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    backends?.redis?.disconnect();
+    await redis?.close();
+    backends = undefined;
+    redis = undefined;
+  });
+
+  /** Connects to `url` and waits until the client has reported `times` errors, heard or not. */
+  async function connectAndFail(url: string, times: number) {
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const lines: string[] = [];
+    const stream = { write: (line: string) => lines.push(line) };
+    const errors = new RedisErrorLog();
+    errors.logTo(Fastify({ logger: { level: 'info', stream } }).log);
+
+    backends = await createBackends(configFor({ url }), errors);
+    const client = backends.redis;
+    if (!client) throw new Error('no cache client');
+    // Not a listener: the client prints an error itself only while it has none.
+    const emitted = vi.spyOn(client, 'emit');
+    const reported = () =>
+      printed.mock.calls.length + emitted.mock.calls.filter(([name]) => name === 'error').length;
+    await vi.waitFor(() => expect(reported()).toBeGreaterThanOrEqual(times), {
+      timeout: PATIENCE_MS,
+    });
+    return { printed, lines, entries: lines.map((line) => JSON.parse(line) as object) };
+  }
+
+  it(
+    'logs a refused connection once as redis_error and leaves nothing to the client library',
+    async () => {
+      // Nothing listens on port 1.
+      const { printed, lines, entries } = await connectAndFail('redis://127.0.0.1:1', 3);
+
+      expect(printed).not.toHaveBeenCalled();
+      expect(entries).toEqual([
+        expect.objectContaining({
+          level: 40,
+          msg: 'redis_error',
+          errorType: 'Error',
+          code: 'ECONNREFUSED',
+        }),
+      ]);
+      expect(lines.join('')).not.toContain('127.0.0.1');
+    },
+    SLOW_TEST_MS,
+  );
+
+  it(
+    'logs a refused password by the kind and code of the reply, without the password',
+    async () => {
+      redis = await fakeRedis((command) =>
+        command[0]?.toLowerCase() === 'auth'
+          ? '-WRONGPASS invalid username-password pair or user is disabled.\r\n'
+          : '+OK\r\n',
+      );
+      const url = redis.url.replace('redis://', 'redis://:not-the-password@');
+
+      const { printed, lines, entries } = await connectAndFail(url, 1);
+
+      expect(printed).not.toHaveBeenCalled();
+      expect(entries).toEqual([
+        expect.objectContaining({
+          level: 40,
+          msg: 'redis_error',
+          errorType: 'ReplyError',
+          code: 'WRONGPASS',
+        }),
+      ]);
+      expect(lines.join('')).not.toContain('not-the-password');
     },
     SLOW_TEST_MS,
   );

@@ -2,13 +2,15 @@ import { text } from 'node:stream/consumers';
 import { z } from 'zod';
 import type { SeedTenant } from './backends.js';
 
-const requiredString = z.string().min(1);
+const MIN_KEY_LENGTH = 32;
+const key = z.string().min(MIN_KEY_LENGTH);
 const seedSchema = z
   .array(
     z.object({
-      tenantId: requiredString,
-      publicKey: requiredString,
-      secretKey: requiredString,
+      // Any UUID the database stores, whatever its version.
+      tenantId: z.guid(),
+      publicKey: key,
+      secretKey: key,
       mode: z.string().optional(),
     }),
   )
@@ -22,13 +24,18 @@ export async function readSeedSource(
   return env.LOCKBOX_SEED || (await text(stdin));
 }
 
+function expectedOf(field: PropertyKey): string {
+  if (field === 'tenantId') return 'a UUID';
+  if (field === 'mode') return 'a string';
+  return `a string of at least ${MIN_KEY_LENGTH} characters`;
+}
+
 function seedProblem([entry, field]: readonly PropertyKey[]): string {
   if (entry === undefined) {
     return 'expected a non-empty JSON array of {tenantId,publicKey,secretKey,mode?}';
   }
   if (field === undefined) return `entry ${String(entry)} must be an object`;
-  const expected = field === 'mode' ? 'a string' : 'a non-empty string';
-  return `entry ${String(entry)} ${String(field)} must be ${expected}`;
+  return `entry ${String(entry)} ${String(field)} must be ${expectedOf(field)}`;
 }
 
 /**

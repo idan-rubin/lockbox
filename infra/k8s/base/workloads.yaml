@@ -22,7 +22,7 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
-        # The node:24-slim "node" user is uid/gid 1000; pin it numerically so the kubelet
+        # The node:26-slim "node" user is uid/gid 1000; pin it numerically so the kubelet
         # can verify non-root (it cannot verify the image's non-numeric USER otherwise).
         runAsUser: 1000
         runAsGroup: 1000

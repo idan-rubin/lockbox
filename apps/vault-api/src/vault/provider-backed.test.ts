@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderBackedVault } from './provider-backed.js';
 
 const vault = new ProviderBackedVault({ baseUrl: 'https://vault.test', token: 'tok' });
@@ -60,5 +62,88 @@ describe('ProviderBackedVault', () => {
     await expect(
       vault.store({ tenantId: 't', classification: 'pan', value: '4242424242424242' }),
     ).rejects.toThrow(/AAD/);
+  });
+});
+
+interface StubServer {
+  url: string;
+  /** Method and path of each request received, in order. */
+  requests: string[];
+  close: () => Promise<void>;
+}
+
+interface StubAnswer {
+  status: number;
+  location?: string;
+  body?: unknown;
+}
+
+async function stubServer(answer: (path: string) => StubAnswer): Promise<StubServer> {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const path = req.url ?? '';
+      requests.push(`${req.method ?? ''} ${path}`);
+      const { status, location, body } = answer(path);
+      res.writeHead(status, location ? { location } : { 'content-type': 'application/json' });
+      res.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+describe('ProviderBackedVault when the vault answers with a redirect', () => {
+  let target: StubServer;
+  let redirecting: StubServer;
+  let redirected: ProviderBackedVault;
+
+  beforeEach(async () => {
+    target = await stubServer(() => ({ status: 200, body: { id: 'ref-123', value: 'secret' } }));
+    redirecting = await stubServer((path) => ({ status: 307, location: `${target.url}${path}` }));
+    redirected = new ProviderBackedVault({ baseUrl: redirecting.url, token: 'tok' });
+  });
+
+  afterEach(async () => {
+    await redirecting.close();
+    await target.close();
+  });
+
+  it('rejects a store and sends nothing to the redirect target', async () => {
+    await expect(
+      redirected.store({ tenantId: 't', classification: 'pan', value: 'secret', aad: 't:c:pan' }),
+    ).rejects.toThrow();
+    expect(redirecting.requests).toEqual(['POST /v1/secrets']);
+    expect(target.requests).toEqual([]);
+  });
+
+  it('rejects a reveal and sends nothing to the redirect target', async () => {
+    await expect(
+      redirected.reveal({ tenantId: 't', vaultRef: 'ref-123', aad: 't:c:pan' }),
+    ).rejects.toThrow();
+    expect(redirecting.requests).toEqual(['POST /v1/secrets/ref-123/reveal']);
+    expect(target.requests).toEqual([]);
+  });
+
+  it('rejects a delete and sends nothing to the redirect target', async () => {
+    await expect(redirected.delete({ tenantId: 't', vaultRef: 'ref-123' })).rejects.toThrow();
+    expect(redirecting.requests).toEqual(['DELETE /v1/secrets/ref-123']);
+    expect(target.requests).toEqual([]);
+  });
+
+  it('reports the vault as unhealthy and sends nothing to the redirect target', async () => {
+    await expect(redirected.health()).resolves.toEqual({ ok: false });
+    expect(redirecting.requests).toEqual(['GET /health']);
+    expect(target.requests).toEqual([]);
   });
 });

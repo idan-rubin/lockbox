@@ -7,13 +7,16 @@ import {
 } from '@lockbox/types';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { authenticateBrowser } from '../auth/context.js';
-import type { RouteDeps } from './deps.js';
+import { authenticateBrowser, authenticateSession } from '../auth/context.js';
+import { requestContext, type RouteDeps } from './deps.js';
 
 const idParams = z.object({ id: z.string().uuid() });
 const okResponse = z.object({ status: z.literal('ok') });
 
-/** Hosted-fields endpoints — authorized by a server-minted session token (or secret key). */
+/**
+ * Hosted-fields endpoints — authorized by a server-minted session token. All but the CVV
+ * endpoint also take the secret key.
+ */
 export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
   return (app) => {
     app.post(
@@ -30,25 +33,37 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
           deps.revocations,
           deps.clock(),
         );
-        return deps.service.tokenizeCard(auth.tenantId, auth.userId, req.body);
+        return deps.service.tokenizeCard(
+          auth.tenantId,
+          auth.userId,
+          req.body,
+          requestContext(req, auth),
+        );
       },
     );
 
+    // This one endpoint takes a browser session only, never the secret key.
     app.post(
       '/api/iframe/cvv',
       {
-        config: { rateLimitAuth: 'browser', rateLimit: { max: 20, timeWindow: '1 minute' } },
+        config: { rateLimitAuth: 'session', rateLimit: { max: 20, timeWindow: '1 minute' } },
         schema: { body: submitCvvRequestSchema, response: { 200: submitCvvResponseSchema } },
       },
       async (req) => {
-        const auth = await authenticateBrowser(
+        const auth = await authenticateSession(
           req,
           deps.store,
           deps.sessions,
           deps.revocations,
           deps.clock(),
         );
-        return deps.service.submitCvv(auth.tenantId, auth.userId, req.body.cardId, req.body.cvv);
+        return deps.service.submitCvv(
+          auth.tenantId,
+          auth.userId,
+          req.body.cardId,
+          req.body.cvv,
+          requestContext(req, auth),
+        );
       },
     );
 
@@ -84,7 +99,12 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
           deps.revocations,
           deps.clock(),
         );
-        await deps.service.deleteCard(auth.tenantId, auth.userId, req.params.id);
+        await deps.service.deleteCard(
+          auth.tenantId,
+          auth.userId,
+          req.params.id,
+          requestContext(req, auth),
+        );
         return { status: 'ok' as const };
       },
     );
@@ -103,7 +123,12 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
           deps.revocations,
           deps.clock(),
         );
-        await deps.service.setDefaultCard(auth.tenantId, auth.userId, req.params.id);
+        await deps.service.setDefaultCard(
+          auth.tenantId,
+          auth.userId,
+          req.params.id,
+          requestContext(req, auth),
+        );
         return { status: 'ok' as const };
       },
     );

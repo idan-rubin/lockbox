@@ -22,8 +22,9 @@ choose where it lives, and decide who can access it for a payment.
    verification code (CVV) has a separate, time-limited reference.
 3. **Reveal.** Your backend creates a payment mandate and exchanges it for a token bound
    to the tenant, customer, card, and mandate. The vault accepts the token once and emits
-   audit events for reveal attempts. The backend that receives the card details can then
-   submit the payment to its processor.
+   audit events for reveal attempts. It returns the card details only after it has deleted
+   the CVV and written the audit record of the reveal. The backend that receives the card
+   details can then submit the payment to its processor.
 
 ## Run the example
 
@@ -41,6 +42,12 @@ pnpm e2e
 Run `pnpm test` for the unit and contract tests. The [browser test](e2e/tests/round-trip.spec.ts)
 shows the requests for the full flow.
 
+To run the vault API and hosted fields with PostgreSQL and Redis, use the compose stack:
+`docker compose up --build`, as [Local stack](infra/k8s/README.md#local-stack) describes. The
+compose stack is for local development only. PostgreSQL and Redis listen on the loopback
+address only, and the vault API refuses to start until a local `.env` sets
+`LOCKBOX_SESSION_SECRET` and `LOCKBOX_KMS_SECRET` to at least 32 characters each.
+
 ## Integrate Lockbox
 
 | Component                           | Use it for                                                                                                                                                                                                                                                              |
@@ -49,6 +56,12 @@ shows the requests for the full flow.
 | [Hosted fields](apps/hosted-fields) | Serve the iframe from its own HTTPS origin and allowlist the applications that may embed it.                                                                                                                                                                            |
 | [Vault API](apps/vault-api)         | Create browser sessions, manage saved cards, and authorize reveals from a backend in any language over HTTP.                                                                                                                                                            |
 | [Shared contracts](packages/types)  | Use the request, response, and iframe message schemas when building an integration.                                                                                                                                                                                     |
+
+The operator of the vault issues a tenant's secret key with the `issue-key` command. Keep
+the key on your backend; the browser gets a session token. A page that embeds the hosted
+fields must start them only with the signed-in customer's own session. The
+[security policy](SECURITY.md#trust-model) describes what the secret key can reach and what
+a host page must ensure.
 
 ## PCI DSS and deployment
 
@@ -59,10 +72,11 @@ retention, and the systems that can affect the checkout. See the [deployment gui
 and the [PCI DSS standard](https://www.pcisecuritystandards.org/standards/pci-dss/).
 
 For merchants, PCI DSS prohibits retaining the CVV after authorization, even in encrypted
-form. Lockbox caps the CVV reference lifetime at 60 minutes and attempts cleanup on
-successful reveal. Your integration must ensure deletion by authorization completion
-across the provider, backend, and any other system that handles the code.
+form. Lockbox caps the CVV reference lifetime at 60 minutes and deletes the CVV before a
+reveal returns the card; a reveal whose CVV cannot be deleted returns no card data. Your
+integration must ensure deletion by authorization completion across the provider, backend,
+and any other system that handles the code.
 [PCI SSC guidance on verification codes](https://www.pcisecuritystandards.org/faqs/1319/)
 
-The [security policy](SECURITY.md) describes the controls and how to report a vulnerability
+The [security policy](SECURITY.md) describes the controls and how to report a security issue
 privately. Lockbox is available under the [MIT License](LICENSE).

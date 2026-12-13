@@ -1,3 +1,5 @@
+import type { AuditStore } from '../audit/store.js';
+import { purgeExpired, type RetentionPeriods } from '../retention.js';
 import type { CardVaultRef, Store } from '../store/types.js';
 import { panAad } from '../vault/aad.js';
 import {
@@ -6,10 +8,21 @@ import {
   type VaultProvider,
   type WrappingKey,
 } from '../vault/provider.js';
+import {
+  isKeyCommand,
+  KEY_COMMAND_USAGE,
+  type KeyCommand,
+  parseKeyCommand,
+  runKeyCommand,
+} from './keys.js';
 
 export interface AdminDeps {
   store: Store;
   vault: VaultProvider;
+  /** What `purge` needs: where its audit row goes, the time, and how long rows are kept. */
+  audit: AuditStore;
+  now: () => Date;
+  retention: RetentionPeriods;
   /** The report: one line of JSON, which scripts/deploy.sh reads. */
   out: (line: string) => void;
   /** Diagnostics: one line for each card a report counts as a problem. */
@@ -20,16 +33,33 @@ interface KeyDeps extends AdminDeps {
   vault: VaultProvider & RewrappableVault;
 }
 
-export type AdminCommand = 'verify-keys' | 'rewrap-keys';
+type MaintenanceCommand = 'verify-keys' | 'rewrap-keys' | 'purge';
+export type AdminCommand = MaintenanceCommand | KeyCommand;
 
 const PAGE_SIZE = 200;
 // Each failure can take a key-service deadline, so a service that is down must end the run.
 const MAX_FAILURES_IN_A_ROW = 10;
 const MAX_REASON_LENGTH = 200;
-export const USAGE = 'usage: node dist/admin.js <verify-keys|rewrap-keys>';
+export const USAGE = [
+  'usage: node dist/admin.js <command>',
+  ...['verify-keys', 'rewrap-keys', 'purge', ...KEY_COMMAND_USAGE].map((line) => `  ${line}`),
+].join('\n');
+
+function isMaintenanceCommand(command: string | undefined): command is MaintenanceCommand {
+  return command === 'verify-keys' || command === 'rewrap-keys' || command === 'purge';
+}
 
 export function isAdminCommand(command: string | undefined): command is AdminCommand {
-  return command === 'verify-keys' || command === 'rewrap-keys';
+  return isMaintenanceCommand(command) || isKeyCommand(command);
+}
+
+/**
+ * True when the command exists and takes the arguments that follow it. The entry point asks
+ * this before it loads anything, so a mistyped command line never reaches the database.
+ */
+export function isAdminInvocation(args: readonly string[]): boolean {
+  const [command] = args;
+  return isKeyCommand(command) ? parseKeyCommand(args) !== null : isMaintenanceCommand(command);
 }
 
 async function* storedCards(store: Store): AsyncGenerator<CardVaultRef> {
@@ -163,6 +193,13 @@ async function rewrapKeys({ store, vault, out, err }: KeyDeps): Promise<number> 
   return report.failed > 0 ? 1 : 0;
 }
 
+/** Runs the retention purge once, the same one the server runs every day. */
+async function purge({ store, audit, now, retention, out }: AdminDeps): Promise<number> {
+  const counts = await purgeExpired({ store, audit }, now(), retention);
+  out(JSON.stringify({ command: 'purge', ...counts }));
+  return 0;
+}
+
 /** Runs one operator command and returns its exit code. */
 export function runAdmin(args: readonly string[], deps: AdminDeps): Promise<number> {
   const [command] = args;
@@ -170,6 +207,15 @@ export function runAdmin(args: readonly string[], deps: AdminDeps): Promise<numb
     deps.err(USAGE);
     return Promise.resolve(2);
   }
+  if (isKeyCommand(command)) {
+    const input = parseKeyCommand(args);
+    if (input === null) {
+      deps.err(USAGE);
+      return Promise.resolve(2);
+    }
+    return runKeyCommand(input, deps);
+  }
+  if (command === 'purge') return purge(deps);
   const { vault } = deps;
   if (!isRewrappable(vault)) {
     deps.err(`${command} needs LOCKBOX_VAULT_PROVIDER=envelope`);

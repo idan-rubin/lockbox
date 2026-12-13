@@ -1,3 +1,5 @@
+import { TransitError } from '../crypto/transit-kms.js';
+import { errorType } from '../errors.js';
 import type { CardVaultRef, Store } from '../store/types.js';
 import { isRewrappable, type RewrappableVault, type VaultProvider } from './provider.js';
 
@@ -13,6 +15,32 @@ export interface KeyCheckSummary {
 interface HeldKey {
   current: boolean;
   probes: string[];
+}
+
+// An error code of Node, the HTTP client or the system, such as ENOENT.
+const CODE_SHAPE = /^[A-Z][A-Z0-9_]{0,39}$/;
+// The name of a kind of error, such as TypeError.
+const KIND_SHAPE = /^[A-Za-z]{1,40}$/;
+
+function codeOf(err: unknown): string | null {
+  if (typeof err !== 'object' || err === null || !('code' in err)) return null;
+  return typeof err.code === 'string' && CODE_SHAPE.test(err.code) ? err.code : null;
+}
+
+/**
+ * Why the current key did not work, in words that cannot hold a token, an answer of the key
+ * service or its address: the key service client's own fixed text, else an error code, else
+ * the kind of error.
+ */
+function failureReason(err: unknown): string {
+  if (err instanceof TransitError) return err.message;
+  // The HTTP client reports a request it could not make as `fetch failed` and keeps the
+  // code of what went wrong in the cause.
+  const below = err instanceof Error && err.message === 'fetch failed' ? err.cause : undefined;
+  const code = codeOf(err) ?? codeOf(below);
+  if (code) return code;
+  const kind = errorType(err);
+  return KIND_SHAPE.test(kind) ? kind : 'Error';
 }
 
 // One damaged record must not stop the vault; a wrong key unwraps none of them.
@@ -45,7 +73,8 @@ export async function assertCardKeysConfigured(
     throw new Error(
       'This vault cannot wrap and unwrap a data key with its current key. ' +
         'Check the key service settings: LOCKBOX_KMS, and for Transit LOCKBOX_TRANSIT_ADDR, ' +
-        'LOCKBOX_TRANSIT_TOKEN and LOCKBOX_TRANSIT_KEY_NAME.',
+        'LOCKBOX_TRANSIT_KEY_NAME and LOCKBOX_TRANSIT_AUTH with either LOCKBOX_TRANSIT_TOKEN ' +
+        `or LOCKBOX_TRANSIT_K8S_ROLE. Reason: ${failureReason(cause)}`,
       { cause },
     );
   }

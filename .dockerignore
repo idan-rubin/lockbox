@@ -8,3 +8,16 @@
 .github
 *.log
 **/*.tsbuildinfo
+# Local env files and the operator's deploy values never enter a build.
+**/.env
+**/.env.*
+**/.envrc
+# Every values file of the deploy script, whatever its ending: a backup copy holds the same
+# values, and so does the swap file an editor keeps beside the one it has open. The two
+# examples hold none and stay.
+scripts/values.*
+scripts/.values.*
+!scripts/values.local.env.example
+!scripts/values.prod.env.example
+# The operator's local tooling, which git ignores as well.
+scripts/internal

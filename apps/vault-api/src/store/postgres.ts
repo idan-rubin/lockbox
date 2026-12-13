@@ -1,45 +1,132 @@
-import { and, asc, desc, eq, gt, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
-import { apiKeys, cards, mandates, revealTokens } from '../db/schema.js';
+import { apiKeys, cards, mandates, revealTokens, tenants } from '../db/schema.js';
 import type {
   ApiKeyKind,
   ApiKeyRecord,
   CardRecord,
   CardVaultRef,
   MandateRecord,
+  NewApiKey,
   RevealTokenRecord,
   Store,
+  TenantStatus,
 } from './types.js';
+
+// The column is free text. Whatever is not 'active' must never read as active.
+function tenantStatus(status: string): TenantStatus {
+  return status === 'active' ? 'active' : 'suspended';
+}
+
+function apiKeyRecord(key: typeof apiKeys.$inferSelect, status: string | null): ApiKeyRecord {
+  return {
+    id: key.id,
+    tenantId: key.tenantId,
+    kind: key.kind as ApiKeyKind,
+    keyHash: key.keyHash,
+    mode: key.mode,
+    createdAt: key.createdAt,
+    revokedAt: key.revokedAt,
+    expiresAt: key.expiresAt,
+    allowedCidrs:
+      key.allowedCidrs === null
+        ? null
+        : key.allowedCidrs
+            .split(',')
+            .map((range) => range.trim())
+            .filter((range) => range !== ''),
+    tenantStatus: status === null ? null : tenantStatus(status),
+  };
+}
 
 /** Postgres (Drizzle) implementation of the store. Every query is tenant-scoped. */
 export class PostgresStore implements Store {
   constructor(private readonly db: Database) {}
 
-  async findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
-    const rows = await this.db
-      .select()
+  private apiKeysWithTenant() {
+    return this.db
+      .select({ key: apiKeys, status: tenants.status })
       .from(apiKeys)
-      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
-      .limit(1);
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      tenantId: row.tenantId,
-      kind: row.kind as ApiKeyKind,
-      keyHash: row.keyHash,
-      mode: row.mode,
-    };
+      .leftJoin(tenants, eq(tenants.id, apiKeys.tenantId));
   }
 
-  async insertApiKey(key: ApiKeyRecord): Promise<void> {
-    await this.db.insert(apiKeys).values({
-      id: key.id,
-      tenantId: key.tenantId,
-      kind: key.kind,
-      keyHash: key.keyHash,
-      mode: key.mode,
+  async findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
+    const rows = await this.apiKeysWithTenant().where(eq(apiKeys.keyHash, keyHash)).limit(1);
+    const row = rows[0];
+    return row ? apiKeyRecord(row.key, row.status) : null;
+  }
+
+  async findApiKeyById(id: string): Promise<ApiKeyRecord | null> {
+    const rows = await this.apiKeysWithTenant().where(eq(apiKeys.id, id)).limit(1);
+    const row = rows[0];
+    return row ? apiKeyRecord(row.key, row.status) : null;
+  }
+
+  async listApiKeys(tenantId: string): Promise<ApiKeyRecord[]> {
+    const rows = await this.apiKeysWithTenant()
+      .where(eq(apiKeys.tenantId, tenantId))
+      .orderBy(asc(apiKeys.createdAt), asc(apiKeys.id));
+    return rows.map((row) => apiKeyRecord(row.key, row.status));
+  }
+
+  async insertApiKey(key: NewApiKey): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx
+        .insert(tenants)
+        .values({ id: key.tenantId, name: key.tenantId })
+        .onConflictDoNothing({ target: tenants.id });
+      await tx.insert(apiKeys).values({
+        id: key.id,
+        tenantId: key.tenantId,
+        kind: key.kind,
+        keyHash: key.keyHash,
+        mode: key.mode,
+        createdAt: key.createdAt,
+        expiresAt: key.expiresAt ?? null,
+        allowedCidrs: key.allowedCidrs ? key.allowedCidrs.join(',') : null,
+      });
     });
+  }
+
+  async revokeApiKey(id: string, at: Date): Promise<boolean> {
+    const updated = await this.db
+      .update(apiKeys)
+      .set({ revokedAt: at })
+      .where(and(eq(apiKeys.id, id), isNull(apiKeys.revokedAt)))
+      .returning({ id: apiKeys.id });
+    return updated.length > 0;
+  }
+
+  async setApiKeyExpiry(id: string, at: Date): Promise<boolean> {
+    const updated = await this.db
+      .update(apiKeys)
+      .set({ expiresAt: at })
+      .where(and(eq(apiKeys.id, id), or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, at))))
+      .returning({ id: apiKeys.id });
+    return updated.length > 0;
+  }
+
+  async ensureTenant(id: string, name: string): Promise<void> {
+    await this.db.insert(tenants).values({ id, name }).onConflictDoNothing({ target: tenants.id });
+  }
+
+  async setTenantStatus(id: string, status: TenantStatus): Promise<boolean> {
+    const updated = await this.db
+      .update(tenants)
+      .set({ status })
+      .where(eq(tenants.id, id))
+      .returning({ id: tenants.id });
+    return updated.length > 0;
+  }
+
+  async getTenantStatus(id: string): Promise<TenantStatus | null> {
+    const rows = await this.db
+      .select({ status: tenants.status })
+      .from(tenants)
+      .where(eq(tenants.id, id))
+      .limit(1);
+    const row = rows[0];
+    return row ? tenantStatus(row.status) : null;
   }
 
   async insertCard(card: CardRecord): Promise<void> {
@@ -105,7 +192,22 @@ export class PostgresStore implements Store {
   async deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {
     const updated = await this.db
       .update(cards)
-      .set({ isActive: false, isDefault: false, vaultRef: '', updatedAt: new Date() })
+      .set({
+        isActive: false,
+        isDefault: false,
+        vaultRef: '',
+        last4: '',
+        expMonth: 0,
+        expYear: 0,
+        cardholderName: null,
+        email: null,
+        billingLine1: null,
+        billingCity: null,
+        billingState: null,
+        billingZip: null,
+        billingCountry: null,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(cards.id, cardId),
@@ -204,6 +306,83 @@ export class PostgresStore implements Store {
       )
       .returning();
     return rows[0] ?? null;
+  }
+
+  async expireRevealTokens(tenantId: string, at: Date): Promise<number> {
+    const ended = await this.db
+      .update(revealTokens)
+      .set({ expiresAt: at })
+      .where(
+        and(
+          eq(revealTokens.tenantId, tenantId),
+          isNull(revealTokens.consumedAt),
+          gt(revealTokens.expiresAt, at),
+        ),
+      )
+      .returning({ tokenHash: revealTokens.tokenHash });
+    return ended.length;
+  }
+
+  async purgeRevealTokens(cutoff: Date, limit: number): Promise<number> {
+    const doomed = this.db
+      .select({ tokenHash: revealTokens.tokenHash })
+      .from(revealTokens)
+      .where(lt(revealTokens.expiresAt, cutoff))
+      .orderBy(asc(revealTokens.expiresAt))
+      .limit(limit);
+    const deleted = await this.db
+      .delete(revealTokens)
+      .where(inArray(revealTokens.tokenHash, doomed))
+      .returning({ tokenHash: revealTokens.tokenHash });
+    return deleted.length;
+  }
+
+  async purgeMandates(cutoff: Date, limit: number): Promise<number> {
+    const tokenOfMandate = this.db
+      .select({ one: sql`1` })
+      .from(revealTokens)
+      .where(eq(revealTokens.mandateId, mandates.id));
+    const doomed = this.db
+      .select({ id: mandates.id })
+      .from(mandates)
+      .where(and(lt(mandates.createdAt, cutoff), notExists(tokenOfMandate)))
+      .orderBy(asc(mandates.createdAt))
+      .limit(limit);
+    const deleted = await this.db
+      .delete(mandates)
+      .where(inArray(mandates.id, doomed))
+      .returning({ id: mandates.id });
+    return deleted.length;
+  }
+
+  async purgeInactiveCards(cutoff: Date, limit: number): Promise<number> {
+    const mandateOfCard = this.db
+      .select({ one: sql`1` })
+      .from(mandates)
+      .where(eq(mandates.cardId, cards.id));
+    const tokenOfCard = this.db
+      .select({ one: sql`1` })
+      .from(revealTokens)
+      .where(eq(revealTokens.cardId, cards.id));
+    const doomed = this.db
+      .select({ id: cards.id })
+      .from(cards)
+      .where(
+        and(
+          eq(cards.isActive, false),
+          lt(cards.updatedAt, cutoff),
+          notExists(mandateOfCard),
+          notExists(tokenOfCard),
+        ),
+      )
+      .orderBy(asc(cards.updatedAt))
+      .limit(limit);
+    // The delete repeats the inactive check, so a row can never go while it is active.
+    const deleted = await this.db
+      .delete(cards)
+      .where(and(inArray(cards.id, doomed), eq(cards.isActive, false)))
+      .returning({ id: cards.id });
+    return deleted.length;
   }
 
   async ping(): Promise<boolean> {

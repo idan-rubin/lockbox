@@ -6,8 +6,8 @@ const devKms = { LOCKBOX_KMS_SECRET: 'test-secret' };
 
 const prodBase = {
   NODE_ENV: 'production',
-  DATABASE_URL: 'postgres://u:p@db:5432/lockbox',
-  REDIS_URL: 'rediss://cache:6379',
+  DATABASE_URL: 'postgres://u:p@db:5432/lockbox?sslmode=verify-full',
+  REDIS_URL: 'rediss://:p@cache:6379',
   LOCKBOX_SESSION_SECRET: 'a-sufficiently-random-session-secret',
   LOCKBOX_VAULT_PROVIDER: 'provider-backed',
   LOCKBOX_VAULT_URL: 'https://vault.example',
@@ -138,8 +138,8 @@ describe('loadConfig', () => {
     ).toThrow('LOCKBOX_KMS_PREVIOUS_KEY_ID must differ from the current key id "transit:lockbox"');
     const current = new TransitKms({
       addr: 'https://transit.example',
-      token: 't',
       keyName: 'cards',
+      auth: { kind: 'token', token: 't' },
     });
     expect(() =>
       loadConfig({
@@ -164,6 +164,7 @@ describe('loadConfig', () => {
       loadConfig({
         NODE_ENV: 'test',
         LOCKBOX_KMS: 'transit',
+        LOCKBOX_TRANSIT_TOKEN: 'real-transit-token',
         LOCKBOX_KMS_KEY_ID: 'same',
         ...previous,
         LOCKBOX_KMS_PREVIOUS_KEY_ID: 'same',

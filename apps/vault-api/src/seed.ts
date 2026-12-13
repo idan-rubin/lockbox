@@ -1,11 +1,21 @@
-import { createBackends, ensureSeedTenants, type SeedTenant } from './backends.js';
+import {
+  createBackends,
+  ensureSeedTenants,
+  isSeeded,
+  seedNotes,
+  type SeedTenant,
+} from './backends.js';
 import { loadConfig } from './config.js';
+import { describeError } from './logging.js';
 import { parseSeed, readSeedSource } from './seed-input.js';
 
 // One-shot, idempotent tenant key provisioning. scripts/seed-tenant.sh pipes the seed to
 // `node dist/seed.js` inside a running vault pod, so the keys never land in a manifest:
 //   [{"tenantId":"<uuid>","publicKey":"pk_...","secretKey":"sk_...","mode":"live"}]
-// Each tenant's public + secret key pair is hashed and inserted if absent. Re-runnable.
+// tenantId is a UUID and each key has at least 32 characters. Each tenant gets its row, and its
+// public + secret key pair is hashed and inserted if absent. Re-runnable: a key that is already
+// stored stays as it is, and a line on standard error says so when it is revoked. A key that is
+// stored for another tenant or as another kind of key cannot be seeded: the run ends with 1.
 async function main(): Promise<void> {
   const raw = await readSeedSource(process.env, process.stdin);
   if (raw.trim() === '') {
@@ -26,15 +36,20 @@ async function main(): Promise<void> {
   }
   const config = loadConfig();
   const backends = await createBackends(config);
+  let complete: boolean;
   try {
-    await ensureSeedTenants(backends.store, seeds);
-    console.log(`seeded ${seeds.length} tenant(s): ${seeds.map((s) => s.tenantId).join(', ')}`);
+    const seeded = await ensureSeedTenants(backends.store, seeds);
+    const done = seeded.filter(isSeeded).map((tenant) => tenant.tenantId);
+    if (done.length > 0) console.log(`seeded ${done.length} tenant(s): ${done.join(', ')}`);
+    for (const note of seedNotes(seeded)) console.error(note);
+    complete = done.length === seeded.length;
   } finally {
     await backends.dispose();
   }
+  if (!complete) process.exit(1);
 }
 
 main().catch((err: unknown) => {
-  console.error(err);
+  console.error(describeError(err));
   process.exit(1);
 });

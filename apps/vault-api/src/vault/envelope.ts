@@ -11,6 +11,7 @@ import type {
 
 const VERSION = 1;
 const IV_LEN = 12;
+const TAG_LEN = 16;
 
 interface Bundle {
   v: number;
@@ -43,13 +44,25 @@ function deserialize(vaultRef: string): Bundle {
   return parsed as Bundle;
 }
 
+/** The nonce and tag of a record, once both have the sizes this vault writes. */
+function nonceAndTag(bundle: Bundle): { iv: Buffer; tag: Buffer } {
+  const iv = Buffer.from(bundle.i, 'base64');
+  const tag = Buffer.from(bundle.t, 'base64');
+  // GCM accepts other nonce sizes and shorter tags; this vault only ever writes these two.
+  if (iv.length !== IV_LEN || tag.length !== TAG_LEN) {
+    throw new Error('Vault bundle has an unexpected nonce or tag length');
+  }
+  return { iv, tag };
+}
+
 /**
  * Envelope-encryption vault provider.
  *
  * Each secret gets a fresh random DEK; the value is sealed with AES-256-GCM under that
  * DEK (with optional AAD binding), and the DEK is wrapped by the KMS KEK. The returned
- * `vaultRef` is self-contained ciphertext — the plaintext never lives at rest in our DB,
- * and crypto-shredding a record (dropping the row) makes it unrecoverable.
+ * `vaultRef` is self-contained: it holds the ciphertext and the wrapped DEK together, so the
+ * plaintext never lives at rest in our DB. Deleting a record removes the stored ciphertext
+ * and its wrapped key in one ordinary delete of that reference.
  */
 export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
   readonly name = 'envelope';
@@ -120,6 +133,7 @@ export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
   async rewrap(vaultRef: string): Promise<{ vaultRef: string }> {
     const bundle = deserialize(vaultRef);
     if (bundle.k === this.kms.keyId) return { vaultRef };
+    nonceAndTag(bundle);
     const dek = await this.unwrapDek(bundle);
     const wrappedDek = await this.kms.wrap(dek);
     return {
@@ -140,16 +154,17 @@ export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
   private async open(input: RevealInput): Promise<Buffer> {
     if (!input.aad) throw new Error('AAD is required for envelope decryption');
     const bundle = deserialize(input.vaultRef);
+    const { iv, tag } = nonceAndTag(bundle);
     const dek = await this.unwrapDek(bundle);
-    const decipher = createDecipheriv('aes-256-gcm', dek, Buffer.from(bundle.i, 'base64'));
+    const decipher = createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: TAG_LEN });
     decipher.setAAD(Buffer.from(input.aad, 'utf8'));
-    decipher.setAuthTag(Buffer.from(bundle.t, 'base64'));
+    decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(Buffer.from(bundle.c, 'base64')), decipher.final()]);
   }
 
   delete(_input: DeleteInput): Promise<void> {
-    // The envelope reference is self-contained; deletion happens by dropping the owning
-    // row (crypto-shred). Nothing external to remove.
+    // The reference holds the ciphertext and its wrapped key; the store removes both when it
+    // clears the stored reference. Nothing external to remove.
     return Promise.resolve();
   }
 
