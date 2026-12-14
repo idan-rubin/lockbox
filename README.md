@@ -162,6 +162,11 @@ different environments.
 
 ## Security
 
+We use [OpenAI Daybreak Defense Factory](https://help.openai.com/en/articles/20001107-codex-security)
+to monitor new commits to `main`. Its automated scan of the
+[v0.2.0 release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052)
+reported no findings.
+
 > [!IMPORTANT]
 > A tenant secret key can access that tenant's stored cards. Your backend must verify
 > customer approval independently. Keep tenant keys and reveal tokens off the client.
