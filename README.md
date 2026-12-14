@@ -1,6 +1,11 @@
 # ![Lockbox](.github/assets/lockbox.svg)
 
 <p align="center">
+  <a href="https://help.openai.com/en/articles/20001107-codex-security"><img src="https://img.shields.io/badge/OpenAI%20Daybreak-Commit%20monitoring-087568" alt="OpenAI Daybreak commit monitoring" /></a>
+  <a href="https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance"><img src="https://img.shields.io/badge/Claude%20Code-Security%20Guidance-AD4E30" alt="Claude Code Security Guidance plugin" /></a>
+</p>
+
+<p align="center">
   <a href="#quickstart">Try it</a> ·
   <a href="#integration">Integrate</a> ·
   <a href="API.md">API</a> ·
@@ -162,8 +167,10 @@ different environments.
 
 ## Security
 
-We use [OpenAI Daybreak Defense Factory](https://help.openai.com/en/articles/20001107-codex-security)
-to monitor new commits to `main`. Its automated scan of the
+We use Claude Code’s Security Guidance plugin to review changes during development.
+OpenAI Daybreak Defense Factory monitors new commits to `main`.
+
+Daybreak’s scan of the
 [v0.2.0 release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052)
 reported no findings.
 
