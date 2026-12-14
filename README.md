@@ -19,7 +19,7 @@ trail of each reveal.
   <a href="#security">
     <picture>
       <source media="(max-width: 620px)" srcset=".github/assets/security-narrow.svg" />
-      <img src=".github/assets/security.svg" width="552" alt="No findings in the linked Daybreak commit scan. OpenAI Daybreak monitors commits and Claude Code helps with security reviews." />
+      <img src=".github/assets/security.svg" width="626" alt="No findings reported in the linked Daybreak commit scan. OpenAI Daybreak monitors commits and Claude Code helps with security reviews." />
     </picture>
   </a>
 </p>
