@@ -15,6 +15,15 @@ when to retrieve the details and send them to your payment processor.
 You host the card form and the vault, choose where the data lives, and get an audit
 trail of each reveal.
 
+<p align="center">
+  <a href="#security">
+    <picture>
+      <source media="(max-width: 620px)" srcset=".github/assets/security-narrow.svg" />
+      <img src=".github/assets/security.svg" width="626" alt="No findings reported in the linked Daybreak commit scan. OpenAI Daybreak monitors commits and Claude Code helps with security reviews." />
+    </picture>
+  </a>
+</p>
+
 ## Quickstart
 
 Save and retrieve a test card in Chromium with [Node.js 24](.node-version)
@@ -161,6 +170,11 @@ different environments.
   [monitoring](SECURITY.md#monitoring--incident-response-pci-dss-req-10-11).
 
 ## Security
+
+We use [Claude Code’s Security Guidance plugin](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance)
+to review changes during development. [OpenAI Daybreak Defense Factory](https://help.openai.com/en/articles/20001107-codex-security)
+automatically scans new commits to `main`. Daybreak reported no findings for the
+[scanned release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052).
 
 > [!IMPORTANT]
 > A tenant secret key can access that tenant's stored cards. Your backend must verify
