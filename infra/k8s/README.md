@@ -95,9 +95,12 @@ docker build -f apps/hosted-fields/Dockerfile \
 ```
 
 - Hosted fields refuses to start with missing or invalid origins. Use lowercase
-  `https://host[:port]` with no path or wildcard. For local development only, use
-  `http://localhost[:port]` or `http://127.0.0.1[:port]`. `VITE_VAULT_API_URL` takes a
-  single origin. `VITE_ALLOWED_ORIGINS` takes a comma-separated list without spaces.
+  `https://host[:port]` with no path or wildcard. `VITE_VAULT_API_URL` takes a single
+  origin. `VITE_ALLOWED_ORIGINS` takes a comma-separated list without spaces.
+- For local development, fields served on `localhost` or `127.0.0.1` also accept
+  `http://localhost[:port]` and `http://127.0.0.1[:port]`. On any other hostname,
+  including `fields.lockbox.local`, the form ignores those HTTP entries in the list
+  and requires an HTTPS vault API and at least one HTTPS embedding app.
 - At startup the container uses the same values for the form and the response headers
   (`apps/hosted-fields/nginx-headers.sh`). Every response carries these headers, with the
   vault API origin in `connect-src` and the allowed origins in `frame-ancestors`. The policy

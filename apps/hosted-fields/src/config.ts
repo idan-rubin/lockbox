@@ -18,9 +18,9 @@ function loopback(host: string) {
   return host === 'localhost' || host === '127.0.0.1';
 }
 
-function origin(value: string): string {
+function usableOrigin(value: string): string | undefined {
   const url = new URL(value);
-  const local = loopback(location.hostname) && loopback(url.hostname) && url.protocol === 'http:';
+  const local = loopback(url.hostname) && url.protocol === 'http:';
   const defaultPort = url.protocol === 'https:' ? '443' : '80';
   if (
     (url.protocol !== 'https:' && !local) ||
@@ -28,8 +28,21 @@ function origin(value: string): string {
   ) {
     throw new Error('Expected a plain HTTPS origin or a local development origin');
   }
+  // A shared configuration can list both HTTPS apps and local development apps.
+  // Only fields served on loopback may communicate with HTTP loopback origins.
+  if (local && !loopback(location.hostname)) return undefined;
   return url.origin;
 }
 
-export const VAULT_API_URL = origin(rawApi);
-export const ALLOWED_ORIGINS = rawOrigins.split(',').map(origin);
+const vault = usableOrigin(rawApi);
+if (!vault) throw new Error('VITE_VAULT_API_URL must use HTTPS when fields are not on loopback');
+export const VAULT_API_URL = vault;
+export const ALLOWED_ORIGINS = rawOrigins
+  .split(',')
+  .map(usableOrigin)
+  .filter((url) => url !== undefined);
+if (ALLOWED_ORIGINS.length === 0) {
+  throw new Error(
+    'VITE_ALLOWED_ORIGINS must include an HTTPS origin when fields are not on loopback',
+  );
+}
