@@ -16,9 +16,12 @@ You host the card form and the vault, choose where the data lives, and get an au
 trail of each reveal.
 
 <p align="center">
-  <a href="https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance"><img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-png@2.13.0/light/claude-color.png" width="20" height="20" align="absmiddle" alt="" />&nbsp;<b>Claude&nbsp;Code</b></a> security reviews<br />
-  <a href="https://openai.com/daybreak/defense-factory/"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/daybreak-dark.svg" /><img src=".github/assets/daybreak.svg" width="24" height="24" align="absmiddle" alt="" /></picture>&nbsp;<b>OpenAI&nbsp;Daybreak</b></a> commit scans<br />
-  <sub>Daybreak found no issues in the <a href="https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052">v0.2.0&nbsp;commit</a>.</sub>
+  <a href="#security">
+    <picture>
+      <source media="(max-width: 620px)" srcset=".github/assets/security-narrow.svg" />
+      <img src=".github/assets/security.svg" width="552" alt="No findings in the linked Daybreak commit scan. OpenAI Daybreak monitors commits and Claude Code helps with security reviews." />
+    </picture>
+  </a>
 </p>
 
 ## Quickstart
@@ -170,7 +173,8 @@ different environments.
 
 We use [Claude Code’s Security Guidance plugin](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance)
 to review changes during development. [OpenAI Daybreak Defense Factory](https://help.openai.com/en/articles/20001107-codex-security)
-automatically scans new commits to `main`.
+automatically scans new commits to `main`. Daybreak reported no findings for the
+[scanned release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052).
 
 > [!IMPORTANT]
 > A tenant secret key can access that tenant's stored cards. Your backend must verify
