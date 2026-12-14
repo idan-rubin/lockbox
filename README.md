@@ -17,9 +17,10 @@ trail of each reveal.
 
 ## Quickstart
 
-Save and retrieve a test card in Chromium with [Node.js 24](.node-version) and
-[pnpm 10.29.3](package.json). Leave `DATABASE_URL` and `REDIS_URL` unset to use
-in-memory stores. This test runs without Docker or a payment processor.
+Save and retrieve a test card in Chromium with [Node.js 24](.node-version)
+(at least 24.11.0) and [pnpm 10.29.3](package.json). Leave `DATABASE_URL` and
+`REDIS_URL` unset to use in-memory stores. This test runs without Docker or a
+payment processor.
 
 ```sh
 git clone https://github.com/idan-rubin/lockbox.git
