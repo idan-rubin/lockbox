@@ -520,6 +520,10 @@ for name in LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS LOCKBOX_AUDIT_RETENT
   LOCKBOX_EXEC_TIMEOUT; do
   [ -z "${!name:-}" ] || is_count "${!name}" || refuse "$name must be a whole number from 1 up, in digits only"
 done
+[ -z "${LOCKBOX_MAX_CARD_ROWS_PER_USER:-}" ] || [ "$LOCKBOX_MAX_CARD_ROWS_PER_USER" -ge "${LOCKBOX_MAX_CARDS_PER_USER:-20}" ] || refuse \
+  "LOCKBOX_MAX_CARD_ROWS_PER_USER must be at least LOCKBOX_MAX_CARDS_PER_USER"
+[ -z "${LOCKBOX_MAX_CARD_ROWS_PER_TENANT:-}" ] || [ "$LOCKBOX_MAX_CARD_ROWS_PER_TENANT" -ge "${LOCKBOX_MAX_CARDS_PER_TENANT:-10000}" ] || refuse \
+  "LOCKBOX_MAX_CARD_ROWS_PER_TENANT must be at least LOCKBOX_MAX_CARDS_PER_TENANT"
 [ -z "${LOCKBOX_AUDIT_RETENTION_DAYS:-}" ] || [ "$LOCKBOX_AUDIT_RETENTION_DAYS" -ge 365 ] || refuse \
   "LOCKBOX_AUDIT_RETENTION_DAYS must be 365 or more"
 if [ -n "${LOCKBOX_SESSION_PREVIOUS_SECRET:-}" ]; then

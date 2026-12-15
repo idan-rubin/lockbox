@@ -332,15 +332,22 @@ commands above generate both.
   invalid card details. Each tenant gets the configured allowance independently.
   The separate 20-per-minute limit on a browser user or the tenant's secret keys
   still applies.
-- Size both row limits for active cards plus deletions during retention. The startup
-  migrations add `card_reservations` and clear default flags on deleted cards.
+- When omitted, each row limit rises to match its active card limit if that limit
+  exceeds the default. The vault and deploy script reject an explicit row limit
+  below the corresponding active limit. Allow space for deleted cards during
+  retention. For example, for 300 active cards and 50 deletions per user during
+  retention, set `LOCKBOX_MAX_CARD_ROWS_PER_USER=350`.
+- The startup migrations add `card_reservations` and clear default flags on deleted cards.
   Existing cards count immediately and remain readable and deletable above the new
   limits. Use the same limits on every replica.
   Finish rolling out the vault before relying on the limits across replicas.
-- A refused connection or failed host lookup releases the slot. A timeout or a
-  failed cleanup can leave a reservation. Check `card_storage_unconfirmed` for the
-  affected secret type and `card_cleanup_failed` for failed cleanup. Use the
-  [reservation commands](#reconciling-card-reservations) after a crash or failed save.
+- Failed DNS lookups and connection attempts release the slot. A timeout after
+  connecting can leave the write uncertain. Check `card_storage_unconfirmed` for
+  the affected secret type.
+- If the database fails to acknowledge a reservation, the vault logs
+  `card_reservation_unconfirmed` with the tenant and card IDs and attempts to free
+  the slot. If cleanup fails, it logs `card_cleanup_failed`. Use the
+  [reservation commands](#reconciling-card-reservations) after a crash or failed cleanup.
 - A shorter retention period deletes data at the next purge, which runs a minute after a pod
   starts. The deploy therefore refuses to lower `LOCKBOX_RETENTION_DAYS` or
   `LOCKBOX_AUDIT_RETENTION_DAYS` below the value `lockbox-secrets` holds, also when the

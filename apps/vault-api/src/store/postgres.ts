@@ -306,7 +306,14 @@ export class PostgresStore implements Store {
   }
 
   async releaseCardReservation(slot: CardReservation): Promise<void> {
-    await this.db.delete(cardReservations).where(this.matchesReservation(slot));
+    // If the connection dropped during COMMIT, wait for the reservation transaction to finish.
+    await this.db.transaction(
+      async (tx) => {
+        await this.lockCardTenant(tx, slot.tenantId);
+        await tx.delete(cardReservations).where(this.matchesReservation(slot));
+      },
+      { isolationLevel: 'read committed' },
+    );
   }
 
   async insertCard(card: Omit<CardRecord, 'isDefault'>): Promise<void> {

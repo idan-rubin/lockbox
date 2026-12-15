@@ -82,6 +82,19 @@ describe('cards per user', () => {
     });
   });
 
+  it('honors an active limit over 200 when no row limit is configured', async () => {
+    const { service } = await buildTestApp(undefined, undefined, {
+      env: { LOCKBOX_MAX_CARDS_PER_USER: '201' },
+    });
+    const card = { card_number: '4242424242424242', card_exp: '12/30', card_holder: 'Test' };
+    for (let i = 0; i < 201; i++) {
+      await service.tokenizeCard(TENANT_ID, USER_ID, card);
+    }
+    await expect(service.tokenizeCard(TENANT_ID, USER_ID, card)).rejects.toThrow(
+      'Card limit reached',
+    );
+  });
+
   it('reports an invalid card as invalid, also for a user at the limit', async () => {
     const { app } = await buildTestApp(makeClock(), new InMemoryAuditStore(), {
       env: { LOCKBOX_MAX_CARDS_PER_USER: '1' },
@@ -96,6 +109,14 @@ describe('cards per user', () => {
 
 describe('card capacity across a tenant', () => {
   const oneCard = { env: { LOCKBOX_MAX_CARDS_PER_TENANT: '1' } };
+  const externalVault = {
+    env: {
+      ...oneCard.env,
+      LOCKBOX_VAULT_PROVIDER: 'provider-backed',
+      LOCKBOX_VAULT_URL: 'https://vault.example',
+      LOCKBOX_VAULT_TOKEN: 'test',
+    },
+  };
 
   it('shares the last slot across sessions and keys before making a vault call', async () => {
     const { app, store, vault } = await buildTestApp(undefined, undefined, oneCard);
@@ -120,7 +141,7 @@ describe('card capacity across a tenant', () => {
   it('releases capacity on a failed wrap and removes both secrets after a failed insert', async () => {
     const cvv = new InMemoryCvvStore();
     const { app, store, vault } = await buildTestApp(undefined, undefined, {
-      env: { LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '1' },
+      env: { ...oneCard.env, LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '1' },
       options: { cvv },
     });
     vi.spyOn(vault, 'store').mockRejectedValueOnce(new Error('wrap failed'));
@@ -145,25 +166,44 @@ describe('card capacity across a tenant', () => {
     expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
   });
 
-  it('releases a refused write and keeps an unconfirmed external write charged', async () => {
-    const { app } = await buildTestApp(undefined, undefined, {
-      env: {
-        ...oneCard.env,
-        LOCKBOX_VAULT_PROVIDER: 'provider-backed',
-        LOCKBOX_VAULT_URL: 'https://vault.example',
-        LOCKBOX_VAULT_TOKEN: 'test',
-      },
-    });
+  it.each([
+    ['unknown host', { code: 'ENOTFOUND' }],
+    ['connection refused', { code: 'ECONNREFUSED' }],
+    ['temporary DNS failure', { code: 'EAI_AGAIN' }],
+    ['unreachable host', { code: 'EHOSTUNREACH' }],
+    ['unreachable network', { code: 'ENETUNREACH' }],
+    ['connection timeout', { code: 'UND_ERR_CONNECT_TIMEOUT' }],
+    ['TCP connect timeout', { code: 'ETIMEDOUT', syscall: 'connect' }],
+  ] as const)('frees the slot after %s so the next save succeeds', async (_name, cause) => {
+    const { app } = await buildTestApp(undefined, undefined, externalVault);
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause }))
+      .mockResolvedValueOnce(Response.json({ id: 'saved' }));
+    try {
+      expect((await tokenize(app)).statusCode).toBe(500);
+      expect((await tokenize(app, { cvv: undefined })).statusCode).toBe(200);
+    } finally {
+      send.mockRestore();
+      await app.close();
+    }
+  });
+
+  it.each([
+    { code: 'ECONNRESET' },
+    { code: 'ETIMEDOUT' },
+    { code: 'ENETUNREACH', syscall: 'write' },
+  ])('keeps the slot when the provider might have received a write ($code)', async (cause) => {
+    const { app } = await buildTestApp(undefined, undefined, externalVault);
     const send = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
-      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }))
-      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))
-      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }));
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause }));
     try {
-      for (let i = 0; i < 4; i++) expect((await tokenize(app)).statusCode).toBe(500);
+      expect((await tokenize(app)).statusCode).toBe(500);
+      expect((await tokenize(app)).statusCode).toBe(500);
       expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
-      expect(send).toHaveBeenCalledTimes(4);
+      expect(send).toHaveBeenCalledTimes(2);
     } finally {
       send.mockRestore();
       await app.close();
@@ -225,6 +265,33 @@ describe('card capacity across a tenant', () => {
     );
     expect(await store.listCardReservations(TENANT_ID)).toEqual([]);
   });
+
+  it.each([true, false])(
+    'reports a lost reservation reply and attempts cleanup (available: %s)',
+    async (available) => {
+      const { app, store, vault } = await buildTestApp(undefined, undefined, oneCard);
+      const reserve = store.reserveCard.bind(store);
+      const start = vi.spyOn(store, 'reserveCard').mockImplementationOnce(async (slot, limits) => {
+        await reserve(slot, limits);
+        throw new Error('lost reservation reply');
+      });
+      if (!available) vi.spyOn(store, 'releaseCardReservation').mockRejectedValueOnce(new Error());
+      const save = vi.spyOn(vault, 'store');
+      const log = vi.spyOn(app.log, 'error');
+      expect((await tokenize(app)).statusCode).toBe(500);
+      expect(save).not.toHaveBeenCalled();
+      const cardId = start.mock.calls[0]?.[0].id;
+      const context = { tenantId: TENANT_ID, cardId };
+      expect(log).toHaveBeenCalledWith(context, 'card_reservation_unconfirmed');
+      if (available) {
+        expect(await store.listCardReservations(TENANT_ID)).toEqual([]);
+        expect((await tokenize(app)).statusCode).toBe(200);
+      } else {
+        expect(log).toHaveBeenCalledWith(context, 'card_cleanup_failed');
+        expect(await store.listCardReservations(TENANT_ID)).toMatchObject([{ id: cardId }]);
+      }
+    },
+  );
 
   it('keeps the saved card after a lost commit acknowledgement', async () => {
     const { app, store, vault } = await buildTestApp(undefined, undefined, oneCard);

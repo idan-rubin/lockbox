@@ -15,6 +15,25 @@ describe('retention and limit settings', () => {
     });
   });
 
+  it('allows larger active card limits without requiring new row settings', () => {
+    const config = loadConfig({
+      NODE_ENV: 'test',
+      LOCKBOX_MAX_CARDS_PER_USER: '300',
+      LOCKBOX_MAX_CARDS_PER_TENANT: '25000',
+    });
+    expect(config.LOCKBOX_MAX_CARD_ROWS_PER_USER).toBeGreaterThanOrEqual(300);
+    expect(config.LOCKBOX_MAX_CARD_ROWS_PER_TENANT).toBeGreaterThanOrEqual(25000);
+  });
+
+  it.each(['USER', 'TENANT'])(
+    'rejects an explicit row limit below the active limit per %s',
+    (scope) => {
+      const active = `LOCKBOX_MAX_CARDS_PER_${scope}`;
+      const rows = `LOCKBOX_MAX_CARD_ROWS_PER_${scope}`;
+      expect(() => loadConfig({ NODE_ENV: 'test', [active]: '300', [rows]: '200' })).toThrow(rows);
+    },
+  );
+
   it('reads each setting as a whole number, down to its lower bound', () => {
     const config = loadConfig({
       NODE_ENV: 'test',

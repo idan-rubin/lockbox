@@ -183,6 +183,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const config = configSchema.parse(env);
   const problems: string[] = [];
+  for (const scope of ['USER', 'TENANT'] as const) {
+    const active = `LOCKBOX_MAX_CARDS_PER_${scope}` as const;
+    const rows = `LOCKBOX_MAX_CARD_ROWS_PER_${scope}` as const;
+    if (env[rows] === undefined) {
+      config[rows] = Math.max(config[rows], config[active]);
+    } else if (config[rows] < config[active]) {
+      problems.push(`${rows} must be at least ${active}`);
+    }
+  }
   const isProd = config.NODE_ENV === 'production';
   // A configured database means persisted card data — hold it to production-grade key custody
   // regardless of NODE_ENV, so forgetting NODE_ENV=production cannot silently fail open.

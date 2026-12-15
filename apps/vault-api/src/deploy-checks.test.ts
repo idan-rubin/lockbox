@@ -239,6 +239,18 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
     }
   });
 
+  it.each(['USER', 'TENANT'])(
+    'refuses contradictory card limits per %s before contacting the cluster',
+    (scope) => {
+      const active = `LOCKBOX_MAX_CARDS_PER_${scope}`;
+      const rows = `LOCKBOX_MAX_CARD_ROWS_PER_${scope}`;
+      const run = sandbox().deploy('prod', { [active]: '300', [rows]: '200' });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain(rows);
+      expect(run.calls).toBe('');
+    },
+  );
+
   it('changes nothing for a limit the vault would refuse', () => {
     const box = sandbox();
     for (const name of Object.keys(LIMITS)) {

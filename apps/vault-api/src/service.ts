@@ -431,8 +431,8 @@ export class VaultService {
 
     const slot = { id: randomUUID(), tenantId, userId };
     const { id: cardId } = slot;
-    const { store, cardLimits } = this.deps;
-    if (!(await store.reserveCard(slot, cardLimits))) {
+    const { store } = this.deps;
+    if (!(await this.reserveCard(slot))) {
       throw Errors.validation('Card limit reached');
     }
 
@@ -468,7 +468,7 @@ export class VaultService {
         updatedAt: now,
       });
     } catch (err) {
-      if (!(await this.recoverCardSave(slot, vaultRef, cvv, err))) throw err;
+      if (!(await this.recoverCardSave(slot, err, vaultRef, cvv))) throw err;
     }
 
     await this.note('card_saved', { tenantId, userId, cardId }, ctx);
@@ -481,6 +481,17 @@ export class VaultService {
         expiryDate: formatExpiry(expMonth, expYear),
       },
     };
+  }
+
+  private async reserveCard(slot: CardReservation): Promise<boolean> {
+    const { store, cardLimits, logger } = this.deps;
+    try {
+      return await store.reserveCard(slot, cardLimits);
+    } catch (err) {
+      logger?.error({ tenantId: slot.tenantId, cardId: slot.id }, 'card_reservation_unconfirmed');
+      await this.recoverCardSave(slot, err);
+      throw err;
+    }
   }
 
   private async storeSecret(cardId: string, input: StoreInput) {
@@ -498,9 +509,9 @@ export class VaultService {
   /** A lost commit acknowledgement can leave a successfully saved card. */
   private async recoverCardSave(
     slot: CardReservation,
-    vaultRef: string | undefined,
-    cvv: CvvSession | undefined,
     failure: unknown,
+    vaultRef?: string,
+    cvv?: CvvSession,
   ): Promise<boolean> {
     const { store, vault, logger } = this.deps;
     const { tenantId, userId, id: cardId } = slot;

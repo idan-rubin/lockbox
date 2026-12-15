@@ -9,12 +9,24 @@ import {
 
 const TIMEOUT_MS = 5000;
 
+const connectionFailures = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
 function failedBeforeConnect(cause: unknown): boolean {
   if (cause instanceof AggregateError) {
     return cause.errors.length > 0 && cause.errors.every(failedBeforeConnect);
   }
   if (!cause || typeof cause !== 'object' || !('code' in cause)) return false;
-  return cause.code === 'ECONNREFUSED' || cause.code === 'ENOTFOUND';
+  if ('syscall' in cause) {
+    return cause.syscall === 'connect' || cause.syscall === 'getaddrinfo';
+  }
+  return typeof cause.code === 'string' && connectionFailures.has(cause.code);
 }
 
 const storeSchema = z.object({ id: z.string().min(1) });
