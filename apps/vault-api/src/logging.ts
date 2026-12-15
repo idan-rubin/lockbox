@@ -23,6 +23,7 @@ const SENSITIVE_KEYS = [
   'userId',
   'presentedUserId',
   'vaultRef',
+  'metadataRef',
   'value',
 ];
 

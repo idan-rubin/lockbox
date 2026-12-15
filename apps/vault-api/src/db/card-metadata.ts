@@ -1,16 +1,26 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import type { FastifyBaseLogger } from 'fastify';
 import { containsCardData, metadataInput } from '../card-metadata.js';
+import { databaseErrorCode } from '../errors.js';
 import type { VaultProvider } from '../vault/provider.js';
 import type { Database } from './client.js';
 import { cards } from './schema.js';
 
-function legacyText(field: string, value: string | null): string | undefined {
-  return value && !containsCardData(value, field) ? value : undefined;
-}
+export const MIGRATION_CONCURRENCY = 4;
+type Logger = Pick<FastifyBaseLogger, 'warn' | 'error' | 'info'>;
+type Card = typeof cards.$inferSelect;
+type CardIdentity = Pick<Card, 'id' | 'tenantId'>;
+const hasPlaintext = sql`num_nonnulls(${cards.cardholderName}, ${cards.email}, ${cards.billingLine1}, ${cards.billingCity}, ${cards.billingState}, ${cards.billingZip}, ${cards.billingCountry}) > 0`;
 
-async function sealLegacyMetadata(row: typeof cards.$inferSelect, vault: VaultProvider) {
-  if (!row.isActive) return null;
-  const input = metadataInput(row.tenantId, row.id, {
+function legacyMetadata(row: Card, omitted: string[]) {
+  function legacyText(field: string, value: string | null) {
+    if (value === null) return undefined;
+    if (row.isActive && !containsCardData(value, field)) return value;
+    omitted.push(field);
+    return undefined;
+  }
+
+  return metadataInput(row.tenantId, row.id, {
     card_holder: legacyText('card_holder', row.cardholderName) ?? '',
     email: legacyText('email', row.email),
     billing: {
@@ -21,12 +31,76 @@ async function sealLegacyMetadata(row: typeof cards.$inferSelect, vault: VaultPr
       country: legacyText('country', row.billingCountry),
     },
   });
-  return input ? (await vault.store(input)).vaultRef : null;
 }
 
-// Each row commits independently. Concurrent replicas recheck the predicate after the lock,
-// and a restart skips rows that committed before the interruption.
-export async function migrateCardMetadata(db: Database, vault: VaultProvider): Promise<void> {
+async function migrateCard(db: Database, vault: VaultProvider, logger: Logger, card: CardIdentity) {
+  const { id: cardId, tenantId } = card;
+  const match = and(eq(cards.id, cardId), eq(cards.tenantId, tenantId));
+  const omitted: string[] = [];
+  let metadataRef: string | null = null;
+  let updated = false;
+  try {
+    await db.transaction(async (tx) => {
+      // A concurrent replica may already have migrated the row since we read the page.
+      const [row] = await tx.select().from(cards).where(and(match, hasPlaintext)).for('update');
+      if (!row) return;
+      const input = legacyMetadata(row, omitted);
+      if (input) metadataRef = (await vault.store(input)).vaultRef;
+      const [saved] = await tx
+        .update(cards)
+        .set({
+          metadataRef,
+          cardholderName: null,
+          email: null,
+          billingLine1: null,
+          billingCity: null,
+          billingState: null,
+          billingZip: null,
+          billingCountry: null,
+        })
+        .where(match)
+        .returning({ id: cards.id });
+      if (!saved) throw new Error('Card metadata update did not apply');
+      updated = true;
+    });
+  } catch (cause) {
+    logger.error(
+      { tenantId, cardId, code: databaseErrorCode(cause) },
+      'card_metadata_migration_failed',
+    );
+    if (metadataRef !== null) {
+      try {
+        // A lost COMMIT reply can leave the new reference in use. Wait for that
+        // transaction before deciding whether the provider object is safe to remove.
+        const [stored] = updated
+          ? await db
+              .select({ metadataRef: cards.metadataRef })
+              .from(cards)
+              .where(match)
+              .for('update')
+          : [];
+        if (stored?.metadataRef !== metadataRef) {
+          await vault.delete({ tenantId, vaultRef: metadataRef });
+        }
+      } catch {
+        logger.error({ tenantId, cardId }, 'card_metadata_cleanup_unconfirmed');
+      }
+    }
+    throw new Error(`Card metadata migration failed for tenant ${tenantId} card ${cardId}`, {
+      cause,
+    });
+  }
+  for (const field of omitted) {
+    logger.warn({ tenantId, cardId, field }, 'card_metadata_field_omitted');
+  }
+  return updated;
+}
+
+export async function migrateCardMetadata(
+  db: Database,
+  vault: VaultProvider,
+  logger: Logger,
+): Promise<void> {
   const pending = await db.select({ exists: sql<number>`1` }).from(sql`pg_constraint`).where(sql`
     conrelid = 'cards'::regclass
     and conname = 'cards_no_plaintext_metadata' and not convalidated
@@ -34,46 +108,27 @@ export async function migrateCardMetadata(db: Database, vault: VaultProvider): P
   if (!pending.length) return;
 
   let after: string | undefined;
+  let migrated = 0;
   for (;;) {
-    let context: string | undefined;
-    const id: string | undefined = await db
-      .transaction(async (tx) => {
-        const [row] = await tx
-          .select()
-          .from(cards)
-          .where(
-            and(
-              sql`num_nonnulls(${cards.cardholderName}, ${cards.email}, ${cards.billingLine1}, ${cards.billingCity}, ${cards.billingState}, ${cards.billingZip}, ${cards.billingCountry}) > 0`,
-              after ? gt(cards.id, after) : undefined,
-            ),
-          )
-          .orderBy(asc(cards.id))
-          .limit(1)
-          .for('update');
-        if (!row) return;
-        context = `tenant ${row.tenantId} card ${row.id}`;
-        const metadataRef = await sealLegacyMetadata(row, vault);
-        await tx
-          .update(cards)
-          .set({
-            metadataRef,
-            cardholderName: null,
-            email: null,
-            billingLine1: null,
-            billingCity: null,
-            billingState: null,
-            billingZip: null,
-            billingCountry: null,
-          })
-          .where(eq(cards.id, row.id));
-        return row.id;
-      })
-      .catch((cause: unknown) => {
-        if (!context) throw cause;
-        throw new Error(`Card metadata migration failed for ${context}`, { cause });
-      });
-    if (!id) break;
-    after = id;
+    const page: CardIdentity[] = await db
+      .select({ id: cards.id, tenantId: cards.tenantId })
+      .from(cards)
+      .where(and(hasPlaintext, after ? gt(cards.id, after) : undefined))
+      .orderBy(asc(cards.id))
+      .limit(100);
+    if (!page.length) break;
+    for (let i = 0; i < page.length; i += MIGRATION_CONCURRENCY) {
+      const batch = page.slice(i, i + MIGRATION_CONCURRENCY);
+      const results = await Promise.allSettled(
+        batch.map((card) => migrateCard(db, vault, logger, card)),
+      );
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason;
+        if (result.value) migrated += 1;
+      }
+    }
+    logger.info({ migrated }, 'card_metadata_migration_progress');
+    after = page.at(-1)?.id;
   }
   await db.execute(sql`alter table cards validate constraint cards_no_plaintext_metadata`);
 }

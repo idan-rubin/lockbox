@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { type AuditStore, InMemoryAuditStore } from './audit/store.js';
+import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
 import { hashSecret } from './auth/keys.js';
 import {
@@ -21,7 +22,7 @@ export interface Backends {
   audit: AuditStore;
   revocations: SessionRevocationStore;
   redis?: Redis;
-  migrateCardMetadata?: (vault: VaultProvider) => Promise<void>;
+  migrateCardMetadata?: (vault: VaultProvider, logger: FastifyBaseLogger) => Promise<void>;
   dispose: () => Promise<void>;
 }
 
@@ -56,9 +57,14 @@ export async function createBackends(
       migrate(db, { migrationsFolder: config.LOCKBOX_MIGRATIONS_DIR }),
     );
     const url = config.DATABASE_URL;
-    migrateCardMetadata = async (vault) => {
-      const { migrateCardMetadata: migrateRows } = await import('./db/card-metadata.js');
-      await withMigrationConnection(url, (db) => migrateRows(db, vault));
+    migrateCardMetadata = async (vault, logger) => {
+      const { migrateCardMetadata: migrateRows, MIGRATION_CONCURRENCY } =
+        await import('./db/card-metadata.js');
+      await withMigrationConnection(
+        url,
+        (db) => migrateRows(db, vault, logger),
+        MIGRATION_CONCURRENCY,
+      );
     };
     const conn = createPostgres(url);
     store = new PostgresStore(conn.db);

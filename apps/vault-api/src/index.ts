@@ -20,7 +20,7 @@ async function main(): Promise<void> {
     revocations: backends.revocations,
     rateLimitRedis: backends.redis,
   });
-  await backends.migrateCardMetadata?.(vault);
+  await backends.migrateCardMetadata?.(vault, app.log);
   redisErrors.logTo(app.log);
   if (config.LOCKBOX_ALLOW_LOCAL_KMS) {
     app.log.warn('local_kms_allowed_for_development');

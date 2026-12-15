@@ -44,6 +44,11 @@ describe('card metadata', () => {
         '123',
         ' １-２-３ ',
         'CVC: 456',
+        'CVV is 123',
+        'CSC 123',
+        '123 CVV',
+        'CID: 456',
+        'security code 456',
       ]) {
         const input = field in billing ? { billing: { [field]: value } } : { [field]: value };
         const response = await tokenize(app, input);
@@ -56,6 +61,30 @@ describe('card metadata', () => {
       await app.close();
     },
   );
+
+  it('preserves names, addresses, numeric country codes and contact numbers', async () => {
+    const { app, store, vault } = await buildTestApp();
+    for (const email of [
+      'placid2020@example.com',
+      '919876543210@example.com',
+      '4242424242424241@example.com',
+    ]) {
+      const details = {
+        card_holder: 'Jane Placid',
+        email,
+        billing: { line1: 'Avenida del Cid 123', city: 'Lake Placid 12946', country: '840' },
+      };
+      const response = await tokenize(app, details);
+      expect(response.statusCode).toBe(200);
+      const {
+        paymentMethod: { id },
+      } = response.json<TokenizeResponse>();
+      const card = await store.getCard(TENANT_ID, USER_ID, id);
+      if (!card) throw new Error('Missing saved card');
+      expect(await readMetadata(vault, card)).toEqual(details);
+    }
+    await app.close();
+  });
 
   it('stores only ciphertext, opens just metadata for listing and returns contact details on reveal', async () => {
     const audit = new InMemoryAuditStore();
@@ -129,18 +158,84 @@ describe('card metadata', () => {
     await app.close();
   });
 
-  it('fails closed without logging malformed plaintext from the provider', async () => {
-    const { app, vault } = await buildTestApp();
-    await tokenize(app, contact);
-    vi.spyOn(vault, 'reveal').mockResolvedValue({ value: contact.email });
-    const log = vi.spyOn(app.log, 'error');
+  it('lists other cards and lets the user delete a card with unreadable metadata', async () => {
+    const { app, vault, store } = await buildTestApp();
+    const {
+      paymentMethod: { id },
+    } = (await tokenize(app, contact)).json<TokenizeResponse>();
+    const { paymentMethod: other } = (await tokenize(app)).json<TokenizeResponse>();
+    const broken = await store.getCard(TENANT_ID, USER_ID, id);
+    const open = vault.reveal.bind(vault);
+    vi.spyOn(vault, 'reveal').mockImplementation((input) =>
+      input.vaultRef === broken?.metadataRef
+        ? Promise.resolve({ value: contact.email })
+        : open(input),
+    );
+    const log = vi.spyOn(app.log, 'warn');
     const listed = await app.inject({
       method: 'GET',
       url: '/api/iframe/cards',
       headers: skHeaders,
     });
-    expect(listed.statusCode).toBe(503);
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id, cardHolderName: null }),
+        expect.objectContaining({ id: other.id, cardHolderName: 'Jane Doe' }),
+      ]),
+    );
+    expect(log).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, cardId: id },
+      'card_metadata_unavailable',
+    );
     expect(JSON.stringify([listed.body, log.mock.calls])).not.toContain(contact.email);
+    const deletion = await app.inject({
+      method: 'DELETE',
+      url: `/api/iframe/cards/${id}`,
+      headers: skHeaders,
+    });
+    expect(deletion.statusCode).toBeLessThan(300);
+    await app.close();
+  });
+
+  it('keeps the name available if the card number cannot be removed', async () => {
+    const { app, vault, store, service } = await buildTestApp();
+    const {
+      paymentMethod: { id },
+    } = (await tokenize(app, { ...contact, cvv: undefined })).json<TokenizeResponse>();
+    const card = await store.getCard(TENANT_ID, USER_ID, id);
+    const remove = vi
+      .spyOn(vault, 'delete')
+      .mockRejectedValueOnce(new Error('provider unavailable'));
+    await expect(service.deleteCard(TENANT_ID, USER_ID, id)).rejects.toThrow(
+      'provider unavailable',
+    );
+    expect(remove).toHaveBeenCalledExactlyOnceWith({
+      tenantId: TENANT_ID,
+      vaultRef: card?.vaultRef,
+    });
+    expect(await service.listPaymentMethods(TENANT_ID, USER_ID)).toMatchObject([
+      { id, cardHolderName: contact.card_holder },
+    ]);
+    await service.deleteCard(TENANT_ID, USER_ID, id);
+    expect(await service.listPaymentMethods(TENANT_ID, USER_ID)).toEqual([]);
+    await app.close();
+  });
+
+  it('still refuses checkout when metadata is unreadable', async () => {
+    const { app, vault } = await buildTestApp();
+    await tokenize(app, contact);
+    const { mandate_id } = (await createMandate(app)).json<CreateMandateResponse>();
+    const { reveal_token } = (
+      await requestRevealToken(app, mandate_id)
+    ).json<RequestRevealTokenResponse>();
+    const open = vault.reveal.bind(vault);
+    vi.spyOn(vault, 'reveal').mockImplementation((input) =>
+      input.aad?.endsWith(':metadata') ? Promise.resolve({ value: contact.email }) : open(input),
+    );
+    const response = await reveal(app, reveal_token);
+    expect(response.statusCode).toBe(503);
+    expect(response.body).not.toContain(contact.email);
     await app.close();
   });
 

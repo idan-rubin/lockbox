@@ -234,6 +234,14 @@ describe('createLogger', () => {
     expect(JSON.parse(lines[1] ?? '')).toMatchObject({ err: { type: 'Error', code: '22P02' } });
   });
 
+  it('redacts card and metadata references in structured logs', () => {
+    const { logger, lines } = capture({ NODE_ENV: 'development' });
+    const refs = { vaultRef: 'pan-marker', metadataRef: 'metadata-marker' };
+    logger.info({ ...refs, card: refs });
+    const redacted = { vaultRef: '[REDACTED]', metadataRef: '[REDACTED]' };
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({ ...redacted, card: redacted });
+  });
+
   it('redacts user IDs even in structured fields outside the audit logger', () => {
     const { logger, lines } = capture({ NODE_ENV: 'development' });
     logger.info({ userId: 'bound-marker', context: { presentedUserId: 'presented-marker' } });

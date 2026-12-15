@@ -521,7 +521,7 @@ export class VaultService {
           return (await store.getCard(tenantId, userId, cardId)) !== null;
         }
         const cvvRemoved = !cvv || (await this.deleteCvv(tenantId, cardId, cvv.vaultRef));
-        await this.deleteCardSecrets(tenantId, vaultRef, metadataRef);
+        await this.cleanupFailedSave(tenantId, vaultRef, metadataRef);
         if (!cvvRemoved) throw new CvvCleanupFailed();
       }
       if (failure instanceof UnconfirmedVaultWrite || failure instanceof CvvCleanupFailed) {
@@ -534,7 +534,7 @@ export class VaultService {
     return false;
   }
 
-  private async deleteCardSecrets(tenantId: string, vaultRef: string, metadataRef: string | null) {
+  private async cleanupFailedSave(tenantId: string, vaultRef: string, metadataRef: string | null) {
     const { vault } = this.deps;
     const removals = [vault.delete({ tenantId, vaultRef })];
     if (metadataRef !== null) removals.push(vault.delete({ tenantId, vaultRef: metadataRef }));
@@ -570,8 +570,11 @@ export class VaultService {
     if (cards.length) await this.note('cards_listed', { tenantId, userId }, ctx);
     for (const card of cards) {
       const session = await this.deps.cvv.get(cvvKey(tenantId, card.id), now);
-      const metadata = await readMetadata(this.deps.vault, card);
-      result.push(toPaymentMethod(card, metadata.card_holder, session?.expiresAt ?? null));
+      const metadata = await readMetadata(this.deps.vault, card).catch(() => {
+        this.deps.logger?.warn({ tenantId, cardId: card.id }, 'card_metadata_unavailable');
+        return null;
+      });
+      result.push(toPaymentMethod(card, metadata?.card_holder || null, session?.expiresAt ?? null));
     }
     return result;
   }
@@ -592,7 +595,10 @@ export class VaultService {
       await this.deps.vault.delete({ tenantId, vaultRef: session.vaultRef });
     }
     await this.deps.cvv.delete(key);
-    await this.deleteCardSecrets(tenantId, card.vaultRef, card.metadataRef);
+    await this.deps.vault.delete({ tenantId, vaultRef: card.vaultRef });
+    if (card.metadataRef !== null) {
+      await this.deps.vault.delete({ tenantId, vaultRef: card.metadataRef });
+    }
     await this.deps.store.deactivateCard(tenantId, userId, cardId);
     await this.note('card_deleted', { tenantId, userId, cardId }, ctx);
   }
@@ -659,14 +665,14 @@ function expiryInPast(month: number, year: number, now: Date): boolean {
 
 function toPaymentMethod(
   card: CardRecord,
-  holder: string,
+  holder: string | null,
   cvvExpiresAt: Date | null,
 ): PaymentMethod {
   return {
     id: card.id,
     lastFourDigits: card.last4,
     cardType: card.brand,
-    cardHolderName: holder || null,
+    cardHolderName: holder,
     expiryDate: formatExpiry(card.expMonth, card.expYear),
     isDefault: card.isDefault,
     isCvvValid: cvvExpiresAt !== null,
