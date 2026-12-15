@@ -1,10 +1,18 @@
 import type { Clock } from '../clock.js';
 import { randomUUID } from 'node:crypto';
-import { adminAudit, type AdminChange, type PendingAdminAudit, revealKeyRefusal } from './types.js';
+import {
+  adminAudit,
+  type AdminChange,
+  hasCardCapacity,
+  type PendingAdminAudit,
+  revealKeyRefusal,
+} from './types.js';
 import type {
   AdminChangeResult,
   ApiKeyRecord,
+  CardLimits,
   CardRecord,
+  CardReservation,
   CardVaultRef,
   MandateRecord,
   NewApiKey,
@@ -26,6 +34,7 @@ export class InMemoryStore implements Store {
   private readonly tenants = new Map<string, { name: string; status: TenantStatus }>();
   private readonly pendingAudits = new Map<string, PendingAdminAudit>();
   private readonly cards = new Map<string, CardRecord>();
+  private readonly reservations = new Map<string, CardReservation>();
   private readonly mandates = new Map<string, MandateRecord>();
   private readonly revealTokens = new Map<string, RevealTokenRecord>();
 
@@ -147,8 +156,54 @@ export class InMemoryStore implements Store {
     };
   }
 
-  insertCard(card: CardRecord): Promise<void> {
-    this.cards.set(card.id, { ...card });
+  reserveCard({ id, tenantId, userId }: CardReservation, limits: CardLimits): Promise<boolean> {
+    if (this.tenants.get(tenantId)?.status !== 'active' || this.reservations.has(id)) {
+      return Promise.resolve(false);
+    }
+    let user = 0;
+    let active = 0;
+    let rows = 0;
+    for (const card of this.cards.values()) {
+      if (card.tenantId !== tenantId) continue;
+      rows++;
+      if (!card.isActive) continue;
+      active++;
+      if (card.userId === userId) user++;
+    }
+    for (const slot of this.reservations.values()) {
+      if (slot.tenantId !== tenantId) continue;
+      rows++;
+      active++;
+      if (slot.userId === userId) user++;
+    }
+    if (!hasCardCapacity(limits, user, active, rows)) return Promise.resolve(false);
+    this.reservations.set(id, { id, tenantId, userId });
+    return Promise.resolve(true);
+  }
+
+  private matchesReservation({ id, tenantId, userId }: CardReservation): boolean {
+    const slot = this.reservations.get(id);
+    return slot?.tenantId === tenantId && slot.userId === userId;
+  }
+
+  hasCardReservation(slot: CardReservation): Promise<boolean> {
+    return Promise.resolve(this.matchesReservation(slot));
+  }
+
+  releaseCardReservation(slot: CardReservation): Promise<void> {
+    if (this.matchesReservation(slot)) this.reservations.delete(slot.id);
+    return Promise.resolve();
+  }
+
+  insertCard(card: Omit<CardRecord, 'isDefault'>): Promise<void> {
+    if (this.tenants.get(card.tenantId)?.status !== 'active' || !this.matchesReservation(card)) {
+      return Promise.reject(new Error('Missing card reservation or inactive tenant'));
+    }
+    const first = ![...this.cards.values()].some(
+      (c) => c.tenantId === card.tenantId && c.userId === card.userId && c.isActive,
+    );
+    this.reservations.delete(card.id);
+    this.cards.set(card.id, { ...card, isDefault: card.isActive && first });
     return Promise.resolve();
   }
 

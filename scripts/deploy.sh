@@ -31,7 +31,7 @@
 #
 # Passed on to the vault when set (its own defaults apply otherwise):
 #   LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS LOCKBOX_AUDIT_RETENTION_DAYS (365 or more)
-#   LOCKBOX_MAX_CARDS_PER_USER   whole numbers from 1 up
+#   LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_MAX_CARDS_PER_TENANT LOCKBOX_MAX_CARD_ROWS_PER_TENANT
 #   LOCKBOX_SESSION_PREVIOUS_SECRET   the session secret before a rotation (infra/k8s/README.md)
 # One that is no longer set is removed from the cluster's lockbox-secrets, and the deploy names it.
 #   LOCKBOX_RETENTION_REDUCED=true   for one run: lower a retention period the cluster holds
@@ -512,7 +512,8 @@ fi
 # Settings the vault takes as they are given. One it would refuse stops the deploy here, before
 # a rollout that cannot end.
 for name in LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS LOCKBOX_AUDIT_RETENTION_DAYS \
-  LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_EXEC_TIMEOUT; do
+  LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_MAX_CARDS_PER_TENANT LOCKBOX_MAX_CARD_ROWS_PER_TENANT \
+  LOCKBOX_EXEC_TIMEOUT; do
   [ -z "${!name:-}" ] || is_count "${!name}" || refuse "$name must be a whole number from 1 up, in digits only"
 done
 [ -z "${LOCKBOX_AUDIT_RETENTION_DAYS:-}" ] || [ "$LOCKBOX_AUDIT_RETENTION_DAYS" -ge 365 ] || refuse \
@@ -803,6 +804,7 @@ OPERATOR_KEYS="$OPERATOR_KEYS LOCKBOX_TRANSIT_K8S_JWT_PATH"
 # Passed on as they are given, in either environment.
 PASSED_ON="LOCKBOX_SESSION_PREVIOUS_SECRET LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS"
 PASSED_ON="$PASSED_ON LOCKBOX_AUDIT_RETENTION_DAYS LOCKBOX_MAX_CARDS_PER_USER"
+PASSED_ON="$PASSED_ON LOCKBOX_MAX_CARDS_PER_TENANT LOCKBOX_MAX_CARD_ROWS_PER_TENANT"
 OPERATOR_KEYS="$OPERATOR_KEYS $PASSED_ON"
 # Every copy of the key that wrapped the stored cards before this release.
 RETIRED_KEYS="LOCKBOX_KMS_PREVIOUS_SECRET LOCKBOX_KMS_PREVIOUS_KEY_ID LOCKBOX_KMS_SECRET LOCKBOX_KMS_KEY_ID"
@@ -1056,6 +1058,7 @@ spec:
       services: [ { name: vault-api, port: 8080 } ]
     - match: $FIELDS_MATCH
       kind: Rule
+      observability: { accessLogs: false }
       services: [ { name: hosted-fields, port: 80 } ]
   $TLS_BLOCK
 YAML

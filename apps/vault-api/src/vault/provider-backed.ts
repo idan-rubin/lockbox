@@ -1,9 +1,15 @@
 import { z } from 'zod';
-import type { DeleteInput, RevealInput, StoreInput, VaultProvider } from './provider.js';
+import {
+  UnconfirmedVaultWrite,
+  type DeleteInput,
+  type RevealInput,
+  type StoreInput,
+  type VaultProvider,
+} from './provider.js';
 
 const TIMEOUT_MS = 5000;
 
-const storeSchema = z.object({ id: z.string() });
+const storeSchema = z.object({ id: z.string().min(1) });
 const revealSchema = z.object({ value: z.string() });
 
 export interface ProviderBackedVaultOptions {
@@ -42,9 +48,19 @@ export class ProviderBackedVault implements VaultProvider {
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
+    }).catch(() => {
+      throw new UnconfirmedVaultWrite('Vault store response unavailable');
     });
-    if (!res.ok) throw new Error(`Vault store failed (${res.status})`);
-    return { vaultRef: storeSchema.parse(await res.json()).id };
+    if (!res.ok) {
+      const message = `Vault store failed (${res.status})`;
+      if (res.status >= 500 || res.status === 408) throw new UnconfirmedVaultWrite(message);
+      throw new Error(message);
+    }
+    try {
+      return { vaultRef: storeSchema.parse(await res.json()).id };
+    } catch {
+      throw new UnconfirmedVaultWrite('Invalid vault store response');
+    }
   }
 
   async reveal(input: RevealInput): Promise<{ value: string }> {

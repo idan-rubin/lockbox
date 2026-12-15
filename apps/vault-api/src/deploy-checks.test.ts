@@ -214,6 +214,8 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
     LOCKBOX_RETENTION_DAYS: '30',
     LOCKBOX_AUDIT_RETENTION_DAYS: '365',
     LOCKBOX_MAX_CARDS_PER_USER: '1',
+    LOCKBOX_MAX_CARDS_PER_TENANT: '1500',
+    LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '3000',
   };
 
   it('passes the limits and the previous session secret on, and drops them when unset', () => {
@@ -221,7 +223,11 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
       const box = sandbox();
       const given = { ...LIMITS, LOCKBOX_SESSION_PREVIOUS_SECRET: 'p'.repeat(32) };
 
-      expect(box.deploy(env, given).status).toBe(0);
+      const run = box.deploy(env, given);
+      expect(run.status).toBe(0);
+      expect(run.applied).toContain(
+        'observability: { accessLogs: false }\n      services: [ { name: hosted-fields, port: 80 } ]',
+      );
       expect(box.secret()).toMatchObject(given);
       const session = box.secret().LOCKBOX_SESSION_SECRET;
 
@@ -654,6 +660,8 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
       'LOCKBOX_RETENTION_DAYS',
       'LOCKBOX_AUDIT_RETENTION_DAYS',
       'LOCKBOX_MAX_CARDS_PER_USER',
+      'LOCKBOX_MAX_CARDS_PER_TENANT',
+      'LOCKBOX_MAX_CARD_ROWS_PER_TENANT',
       'LOCKBOX_EXEC_TIMEOUT',
     ]);
     // The example shows the service account sign-in, which takes no token.
@@ -713,6 +721,8 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
         LOCKBOX_RETENTION_DAYS: '30',
         LOCKBOX_AUDIT_RETENTION_DAYS: '400',
         LOCKBOX_MAX_CARDS_PER_USER: '5',
+        LOCKBOX_MAX_CARDS_PER_TENANT: '1500',
+        LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '3000',
       },
     ]) {
       const box = sandbox();

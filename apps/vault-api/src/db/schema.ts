@@ -37,6 +37,18 @@ export const apiKeys = pgTable(
   (t) => [uniqueIndex('api_keys_key_hash_idx').on(t.keyHash)],
 );
 
+/** A slot held while the vault stores a card. Never expose it as a saved card. */
+export const cardReservations = pgTable(
+  'card_reservations',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: text('user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('card_reservations_tenant_user_idx').on(t.tenantId, t.userId)],
+);
+
 /** A saved card. The PAN lives in the vault provider; we keep only a reference + metadata. */
 export const cards = pgTable(
   'cards',
@@ -64,7 +76,7 @@ export const cards = pgTable(
   (t) => [
     index('cards_tenant_user_idx').on(t.tenantId, t.userId),
     // At most one default card per (tenant, user): enforced at the DB so concurrent
-    // default-card elections cannot both win (see VaultService.tokenizeCard).
+    // default-card elections cannot both win.
     uniqueIndex('cards_one_default_idx')
       .on(t.tenantId, t.userId)
       .where(sql`${t.isDefault} = true`),

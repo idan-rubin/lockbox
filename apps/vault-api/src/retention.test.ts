@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AuditRecord, InMemoryAuditStore } from './audit/store.js';
 import { purgeExpired, schedulePurge } from './retention.js';
 import { InMemoryStore } from './store/memory.js';
-import { cardRecord } from './store/test-cards.js';
+import { cardRecord, insertTestCard } from './store/test-cards.js';
 import { insertTestRevealToken, saveTestRevealToken } from './store/test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './store/types.js';
 
@@ -111,12 +111,13 @@ describe('purgeExpired', () => {
     const recentToken = revealToken({ mandateId: recentMandate.id, expiresAt: daysAgo(89) });
     const recentCard = deletedCard(daysAgo(89));
     const activeCard = cardRecord({
+      isDefault: true,
       tenantId: TENANT,
       cardholderName: 'Test Cardholder',
       createdAt: daysAgo(900),
       updatedAt: daysAgo(900),
     });
-    for (const card of [oldCard, recentCard, activeCard]) await store.insertCard(card);
+    for (const card of [oldCard, recentCard, activeCard]) await insertTestCard(store, card);
     for (const m of [oldMandate, recentMandate]) await store.insertMandate(m);
     for (const token of [oldToken, revealToken({ mandateId: oldMandate.id }), recentToken])
       await saveTestRevealToken(store, token);

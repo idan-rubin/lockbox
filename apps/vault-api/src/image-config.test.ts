@@ -147,6 +147,12 @@ describe('the hosted-fields web server', () => {
   const location = (path: string) => directives(block(server, `  location ${path} {`));
   const shared = () => directives(lines('apps/hosted-fields/nginx-headers.conf'));
 
+  it('disables access logging for the entire server without location overrides', () => {
+    expect(server.filter((line) => line.trim().startsWith('access_log '))).toEqual([
+      '  access_log off;',
+    ]);
+  });
+
   it('keeps the headers of every response in one file, each sent with every status', () => {
     expect(shared()).toEqual(
       expect.arrayContaining([
@@ -294,6 +300,55 @@ describe('the images', () => {
     expect(users(stage)).toEqual(['root', '101']);
     expect(stage.indexOf('RUN apk upgrade')).toBeLessThan(stage.indexOf('USER 101'));
   });
+});
+
+describe('the container release', () => {
+  const workflow = lines('.github/workflows/containers.yml');
+  const publish = block(workflow, '  publish:');
+  const steps = block(publish, '    steps:');
+
+  it('gates the only write job before checking out or publishing code', () => {
+    expect(workflow.filter((line) => line.endsWith(': write'))).toEqual([
+      '      contents: write',
+      '      packages: write',
+    ]);
+    expect(publish).toContain('    environment: container-release');
+    expect(publish).toContain('    needs: [version, package]');
+    expect(publish).toContain('      contents: write');
+    expect(publish).toContain('      packages: write');
+    const firstStep = steps.find((line) => line.startsWith('      - '));
+    expect(block(steps, firstStep ?? '')).toContain('        id: approval');
+    expect(steps).toContain('        run: bash scripts/publish-images.sh');
+  });
+
+  it.each([
+    ['no reviews', [], 1],
+    ['a rejection', [{ state: 'rejected', environments: [{ name: 'container-release' }] }], 1],
+    ['another environment', [approval('wallet-release')], 1],
+    ['the tag creator', [approval('container-release', 'Publisher')], 1],
+    ['the rerun initiator', [approval('container-release', 'operator')], 1],
+    ['an independent reviewer', [approval('container-release')], 0],
+  ] as const)('checks the run’s approval history with %s', (_label, reviews, expected) => {
+    const gate = block(steps, '        run: |').join('\n');
+    const gh = 'gh() { echo "$*" >&2; echo "$REVIEWS"; }';
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', gh + '\n' + gate], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REPOSITORY: 'test/lockbox',
+        GITHUB_RUN_ID: '42',
+        GITHUB_ACTOR: 'publisher',
+        GITHUB_TRIGGERING_ACTOR: 'operator',
+        REVIEWS: JSON.stringify(reviews),
+      },
+    });
+    expect(result.stderr).toContain('api repos/test/lockbox/actions/runs/42/approvals');
+    expect(result.status, result.stderr).toBe(expected);
+  });
+
+  function approval(name: string, login = 'reviewer') {
+    return { state: 'approved', environments: [{ name }], user: { login } };
+  }
 });
 
 describe('the image scan in CI', () => {

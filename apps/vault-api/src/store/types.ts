@@ -78,6 +78,19 @@ export interface CardRecord {
   updatedAt: Date;
 }
 
+export type CardReservation = Pick<CardRecord, 'id' | 'tenantId' | 'userId'>;
+
+export interface CardLimits {
+  perUser: number;
+  perTenant: number;
+  rowsPerTenant: number;
+}
+
+/** Each reservation counts as one active card and one stored row. */
+export function hasCardCapacity(limits: CardLimits, user: number, active: number, rows: number) {
+  return user < limits.perUser && active < limits.perTenant && rows < limits.rowsPerTenant;
+}
+
 /** A stored card's vault reference, as key maintenance reads it. */
 export interface CardVaultRef {
   id: string;
@@ -163,7 +176,10 @@ export interface Store {
   pendingAdminAudits(tenantId: string | undefined, limit?: number): Promise<PendingAdminAudit[]>;
   acknowledgeAdminAudit(id: string): Promise<void>;
 
-  insertCard(card: CardRecord): Promise<void>;
+  reserveCard(slot: CardReservation, limits: CardLimits): Promise<boolean>;
+  insertCard(card: Omit<CardRecord, 'isDefault'>): Promise<void>;
+  hasCardReservation(slot: CardReservation): Promise<boolean>;
+  releaseCardReservation(slot: CardReservation): Promise<void>;
   getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null>;
   getCardByIdForTenant(tenantId: string, cardId: string): Promise<CardRecord | null>;
   listActiveCards(tenantId: string, userId: string): Promise<CardRecord[]>;

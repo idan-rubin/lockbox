@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config.js';
 
 describe('retention and limit settings', () => {
-  it('defaults to 1000 reveals a day, 90 and 400 days of retention and 20 cards a user', () => {
+  it('defaults to bounded reveal, retention and card limits', () => {
     expect(loadConfig({ NODE_ENV: 'test' })).toMatchObject({
       LOCKBOX_REVEAL_DAILY_CAP: 1000,
       LOCKBOX_RETENTION_DAYS: 90,
       LOCKBOX_AUDIT_RETENTION_DAYS: 400,
       LOCKBOX_MAX_CARDS_PER_USER: 20,
+      LOCKBOX_MAX_CARDS_PER_TENANT: 10_000,
+      LOCKBOX_MAX_CARD_ROWS_PER_TENANT: 20_000,
     });
   });
 
@@ -18,12 +20,16 @@ describe('retention and limit settings', () => {
       LOCKBOX_RETENTION_DAYS: '1',
       LOCKBOX_AUDIT_RETENTION_DAYS: '365',
       LOCKBOX_MAX_CARDS_PER_USER: '1',
+      LOCKBOX_MAX_CARDS_PER_TENANT: '1',
+      LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '1',
     });
     expect(config).toMatchObject({
       LOCKBOX_REVEAL_DAILY_CAP: 1,
       LOCKBOX_RETENTION_DAYS: 1,
       LOCKBOX_AUDIT_RETENTION_DAYS: 365,
       LOCKBOX_MAX_CARDS_PER_USER: 1,
+      LOCKBOX_MAX_CARDS_PER_TENANT: 1,
+      LOCKBOX_MAX_CARD_ROWS_PER_TENANT: 1,
     });
   });
 
@@ -36,6 +42,8 @@ describe('retention and limit settings', () => {
     ['LOCKBOX_AUDIT_RETENTION_DAYS', '364'],
     ['LOCKBOX_AUDIT_RETENTION_DAYS', '400.5'],
     ['LOCKBOX_MAX_CARDS_PER_USER', '0'],
+    ['LOCKBOX_MAX_CARDS_PER_TENANT', '0'],
+    ['LOCKBOX_MAX_CARD_ROWS_PER_TENANT', '1.5'],
   ])('rejects %s=%s', (name, value) => {
     expect(() => loadConfig({ NODE_ENV: 'test', [name]: value })).toThrow(name);
   });

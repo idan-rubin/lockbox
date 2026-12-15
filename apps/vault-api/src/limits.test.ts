@@ -4,8 +4,11 @@ import type {
   RequestRevealTokenResponse,
   TokenizeResponse,
 } from '@lockbox/types';
+import RedisMock from 'ioredis-mock';
 import { describe, expect, it, vi } from 'vitest';
 import { type AuditRecord, InMemoryAuditStore } from './audit/store.js';
+import { hashSecret } from './auth/keys.js';
+import { InMemoryCvvStore } from './cvv/store.js';
 import {
   buildTestApp,
   createMandate,
@@ -13,6 +16,7 @@ import {
   requestRevealToken,
   reveal,
   SECRET_KEY_ID,
+  sessionHeaders,
   setupRevealableCard,
   skHeaders,
   TENANT_ID,
@@ -86,6 +90,130 @@ describe('cards per user', () => {
     expect(res.json()).toEqual({
       error: { code: 'validation_error', message: 'Invalid card number' },
     });
+  });
+});
+
+describe('card capacity across a tenant', () => {
+  const oneCard = { env: { LOCKBOX_MAX_CARDS_PER_TENANT: '1' } };
+
+  it('shares the last slot across sessions and keys before making a vault call', async () => {
+    const { app, store, vault } = await buildTestApp(undefined, undefined, oneCard);
+    const alice = await sessionHeaders(app, 'alice');
+    const bob = await sessionHeaders(app, 'bob');
+    const save = vi.spyOn(vault, 'store');
+    const answers = await Promise.all(
+      [alice, bob, skHeaders].map((headers) => tokenize(app, { cvv: undefined }, headers)),
+    );
+    expect(answers.map((res) => res.statusCode).sort()).toEqual([200, 400, 400]);
+    for (const res of answers.filter((res) => res.statusCode === 400)) {
+      expect(res.json()).toEqual(CARD_LIMIT);
+    }
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await store.listCardVaultRefs(null, 10)).toHaveLength(1);
+    expect((await tokenize(app, {}, await sessionHeaders(app, 'carol'))).json()).toEqual(
+      CARD_LIMIT,
+    );
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases capacity on a failed wrap and removes both secrets after a failed insert', async () => {
+    const cvv = new InMemoryCvvStore();
+    const { app, store, vault } = await buildTestApp(undefined, undefined, {
+      env: { LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '1' },
+      options: { cvv },
+    });
+    vi.spyOn(vault, 'store').mockRejectedValueOnce(new Error('wrap failed'));
+    expect((await tokenize(app)).statusCode).toBe(500);
+    const remove = vi.spyOn(vault, 'delete');
+    const clear = vi.spyOn(cvv, 'delete');
+    vi.spyOn(store, 'insertCard').mockRejectedValueOnce(new Error('insert failed'));
+    expect((await tokenize(app)).statusCode).toBe(500);
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(await listCards(app)).toEqual([]);
+    expect((await tokenize(app)).statusCode).toBe(200);
+    expect(await listCards(app)).toMatchObject([{ isDefault: true }]);
+  });
+
+  it('keeps the slot charged if a provider object cannot be removed', async () => {
+    const { app, store, vault } = await buildTestApp(undefined, undefined, oneCard);
+    vi.spyOn(store, 'insertCard').mockRejectedValueOnce(new Error('insert failed'));
+    vi.spyOn(vault, 'delete').mockRejectedValueOnce(new Error('delete unavailable'));
+    expect((await tokenize(app, { cvv: undefined })).statusCode).toBe(500);
+    expect(await listCards(app)).toEqual([]);
+    expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
+  });
+
+  it('releases a refused write and keeps an unconfirmed external write charged', async () => {
+    const { app } = await buildTestApp(undefined, undefined, {
+      env: {
+        ...oneCard.env,
+        LOCKBOX_VAULT_PROVIDER: 'provider-backed',
+        LOCKBOX_VAULT_URL: 'https://vault.example',
+        LOCKBOX_VAULT_TOKEN: 'test',
+      },
+    });
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockRejectedValueOnce(new Error('timeout'));
+    try {
+      expect((await tokenize(app)).statusCode).toBe(500);
+      expect((await tokenize(app)).statusCode).toBe(500);
+      expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      send.mockRestore();
+      await app.close();
+    }
+  });
+
+  it('keeps the saved card after a lost commit acknowledgement', async () => {
+    const { app, store, vault } = await buildTestApp(undefined, undefined, oneCard);
+    const insert = store.insertCard.bind(store);
+    vi.spyOn(store, 'insertCard').mockImplementationOnce(async (card) => {
+      await insert(card);
+      throw new Error('lost connection');
+    });
+    const remove = vi.spyOn(vault, 'delete');
+    expect((await tokenize(app)).statusCode).toBe(200);
+    expect(remove).not.toHaveBeenCalled();
+    expect(await listCards(app)).toMatchObject([{ isDefault: true, isCvvValid: true }]);
+    expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
+  });
+
+  it('shares a tokenization budget across replicas, users and keys, scoped to the tenant', async () => {
+    const redis = new RedisMock();
+    const options = { options: { rateLimitRedis: redis } };
+    const first = await buildTestApp(undefined, undefined, options);
+    const second = await buildTestApp(undefined, undefined, options);
+    try {
+      for (let user = 0; user < 5; user++) {
+        const headers = await sessionHeaders(first.app, `user-${user}`);
+        for (let i = 0; i < 20; i++) {
+          expect((await tokenize(first.app, { cvv: undefined }, headers)).statusCode).toBe(200);
+        }
+      }
+      const save = vi.spyOn(second.vault, 'store');
+      const limited = await tokenize(second.app);
+      expect(limited.statusCode).toBe(429);
+      expect(limited.json()).toEqual(TOO_MANY);
+      expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+      expect(save).not.toHaveBeenCalled();
+      await second.store.insertApiKey({
+        id: 'other-key',
+        kind: 'secret',
+        keyHash: hashSecret('sk_other'),
+        tenantId: 'tenant-b',
+        mode: 'test',
+      });
+      const other = { ...skHeaders, 'x-api-key': 'sk_other' };
+      expect((await tokenize(second.app, {}, other)).statusCode).toBe(200);
+    } finally {
+      await first.app.close();
+      await second.app.close();
+      await redis.flushall();
+    }
   });
 });
 

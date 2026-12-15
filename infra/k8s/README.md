@@ -142,6 +142,13 @@ docker build -f apps/hosted-fields/Dockerfile \
 
 ### Release a version
 
+Protect `main` and restrict creation of `v*` tags to release administrators with a
+GitHub tag ruleset. Block updates and deletion for everyone. Create the
+`container-release` environment, restrict deployments to `v*` tags, require a
+release administrator to review deployments, and enable **Prevent self-review**.
+Disable administrator bypass. A missing or unprotected environment leaves the
+workflow without the recorded approval it needs.
+
 The [container workflow](../../.github/workflows/containers.yml) checks that
 `apps/vault-api/package.json` and `apps/hosted-fields/package.json` share a version.
 Pull requests that change the packaging run a rehearsal. Both architectures build
@@ -159,7 +166,8 @@ bash scripts/smoke-images.sh lockbox/vault-api:test lockbox/hosted-fields:test -
 ```
 
 To publish, wait for CI on the chosen `main` commit to pass. Push its matching
-`vX.Y.Z` tag. The workflow publishes the scanned images to GHCR and attaches the
+`vX.Y.Z` tag. Have a different release administrator review the build and approve
+the deployment. The workflow publishes the scanned images to GHCR and attaches the
 archives, checksums, registry digests and bills of materials to the GitHub Release.
 For the first release, verify both packages' visibility in GitHub Packages and
 test anonymous pulls before advertising public registry access. The `wallet-v*`
@@ -304,11 +312,23 @@ commands above generate both.
   finish. It applies its migrations when it starts, on a connection of their own that has no
   statement deadline. Do not put `statement_timeout` into `DATABASE_URL`: a value in the
   address replaces the vault's own, also on the migration connection.
-- The deploy passes four limits on to the vault when the values file sets them, and takes
+- The deploy passes these limits on to the vault when the values file sets them, and takes
   them out of `lockbox-secrets` again when it no longer does: `LOCKBOX_REVEAL_DAILY_CAP`
   (default 1000), `LOCKBOX_RETENTION_DAYS` (default 90), `LOCKBOX_AUDIT_RETENTION_DAYS`
-  (default 400, at least 365) and `LOCKBOX_MAX_CARDS_PER_USER` (default 20). Each is a whole
+  (default 400, at least 365), `LOCKBOX_MAX_CARDS_PER_USER` (default 20),
+  `LOCKBOX_MAX_CARDS_PER_TENANT` (default 10,000), and
+  `LOCKBOX_MAX_CARD_ROWS_PER_TENANT` (default 20,000). Each is a whole
   number from 1 up. [SECURITY.md](../../SECURITY.md) says what each one does.
+- Size the row limit for active cards plus deletions during retention. The startup
+  migration adds `card_reservations`. Existing cards count immediately and remain
+  readable and deletable above the new limits. Use the same limits on every replica.
+  Finish rolling out the vault before relying on the limits across replicas.
+- Investigate `card_storage_unconfirmed`, `card_cleanup_failed` and reservations
+  left after a crash. A reservation keeps counting until the write or cleanup is
+  confirmed. After draining in-flight saves, reconcile the tenant and card IDs with
+  the provider using the associated data `<tenantId>:<cardId>:pan`. Release only
+  the matching reservation once no provider object or saved card remains. Never
+  expire reservations by age alone.
 - A shorter retention period deletes data at the next purge, which runs a minute after a pod
   starts. The deploy therefore refuses to lower `LOCKBOX_RETENTION_DAYS` or
   `LOCKBOX_AUDIT_RETENTION_DAYS` below the value `lockbox-secrets` holds, also when the
@@ -380,7 +400,7 @@ does not start in production without the list.
      session signing key rotation
    - with a `LOCKBOX_TRUST_PROXY` or `VAULT_EGRESS` entry outside the limits under
      [Network policies](#network-policies)
-   - when one of the four limits or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
+   - when a limit or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
      `LOCKBOX_AUDIT_RETENTION_DAYS` is below 365
    - when it would lower a retention period that `lockbox-secrets` holds and
      `LOCKBOX_RETENTION_REDUCED=true` is not set
@@ -401,7 +421,10 @@ does not start in production without the list.
    one. It removes settings dropped from the values file and keeps keys it does not manage.
    It prints the names of both.
 4. It applies the network policies, then the workloads, then the ingress: a Traefik
-   `IngressRoute` and a cert-manager `Certificate`.
+   `IngressRoute` and a cert-manager `Certificate`. Use a Traefik controller and CRD
+   that support [route access logging](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/crd/http/ingressroute/).
+   The hosted-fields route sets `observability.accessLogs` to `false`. Verify with a
+   harmless marker in the path and query that ingress and downstream logs omit both.
 5. It waits for the rollout. The image digests and a hash of the settings go out in one
    apply, so a deploy is one rollout. A changed value in `lockbox-secrets` changes the hash
    and restarts the vault pods, because pods read the secret only when they start. A deploy

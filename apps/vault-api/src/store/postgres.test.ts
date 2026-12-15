@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { PostgresStore } from './postgres.js';
+import { insertTestCard } from './test-cards.js';
 import { insertTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './types.js';
 
@@ -111,7 +112,7 @@ describe('PostgresStore', () => {
 
   it('inserts, lists, and resolves the default card', async () => {
     const card = makeCard({ isDefault: true });
-    await store.insertCard(card);
+    await insertTestCard(store, card);
     await store.setDefaultCard(tenantId, 'user-1', card.id);
     const list = await store.listActiveCards(tenantId, 'user-1');
     expect(list.some((c) => c.id === card.id)).toBe(true);
@@ -121,7 +122,7 @@ describe('PostgresStore', () => {
 
   it('deactivates a card, clears its stored record, and refuses a second deactivation', async () => {
     const card = makeCard({ vaultRef: 'envelope-bundle' });
-    await store.insertCard(card);
+    await insertTestCard(store, card);
     expect(await store.deactivateCard(tenantId, 'user-1', card.id)).toBe(true);
     expect(await store.getCard(tenantId, 'user-1', card.id)).toBeNull();
     // The stored vault reference (which carries the wrapped DEK) must be cleared on delete.
@@ -154,7 +155,7 @@ describe('PostgresStore', () => {
 
   it('marks a reveal token consumed (single-use)', async () => {
     const card = makeCard();
-    await store.insertCard(card);
+    await insertTestCard(store, card);
     const token: RevealTokenRecord = {
       tokenHash: 'tok-1',
       keyId: randomUUID(),

@@ -59,7 +59,12 @@ check_endpoint() {
 check_endpoint "$vault" /readyz
 [[ "$response" == *'{"status":"ok"}' ]] || fail 'unexpected vault readiness response'
 
-check_endpoint "$fields" /
+check_endpoint "$fields" '/lockbox-path-canary?check=lockbox-query-canary'
+config=$(docker exec "$fields" nginx -T)
+grep -Eq '^[[:space:]]*access_log off;' <<< "$config" || fail 'hosted fields access log enabled'
+logs=$(docker logs "$fields" 2>&1)
+[[ "$logs" != *lockbox-path-canary* && "$logs" != *lockbox-query-canary* ]] ||
+  fail 'hosted fields logged the request target'
 headers=${response%%$'\r\n\r\n'*}
 html=${response#*$'\r\n\r\n'}
 [[ "$headers" == *'Cache-Control: no-store'* ]] || fail 'hosted fields document is cacheable'

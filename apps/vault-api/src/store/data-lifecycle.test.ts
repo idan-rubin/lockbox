@@ -8,7 +8,7 @@ import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { InMemoryStore } from './memory.js';
 import { PostgresStore } from './postgres.js';
-import { cardRecord } from './test-cards.js';
+import { cardRecord, insertTestCard } from './test-cards.js';
 import { insertTestRevealToken, saveTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord, Store } from './types.js';
 
@@ -110,8 +110,8 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
       isDefault: true,
     });
     const other = cardRecord({ tenantId: TENANT, cardholderName: 'Other Cardholder' });
-    await store.insertCard(card);
-    await store.insertCard(other);
+    await insertTestCard(store, card);
+    await insertTestCard(store, other);
 
     expect(await store.deactivateCard(TENANT, card.userId, card.id)).toBe(true);
 
@@ -216,7 +216,7 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     const [oldest, youngest, middle] = [-3, -1, -2].map(deletedCard);
     const atCutoff = deletedCard(0);
     for (const card of [oldest, youngest, middle, atCutoff]) {
-      if (card) await store.insertCard(card);
+      if (card) await insertTestCard(store, card);
     }
     const stored = async (card: CardRecord | undefined) => (await cardRow(card?.id ?? '')) !== null;
 
@@ -239,7 +239,7 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
       createdAt: daysAfterCutoff(-400),
       updatedAt: daysAfterCutoff(-400),
     });
-    await store.insertCard(active);
+    await insertTestCard(store, active);
 
     expect(await store.purgeInactiveCards(CUTOFF, 5)).toBe(0);
     expect(await cardRow(active.id)).toMatchObject({
@@ -252,8 +252,8 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     const { store, cardRow } = await make();
     const inMandate = deletedCard(-5);
     const inToken = deletedCard(-5);
-    await store.insertCard(inMandate);
-    await store.insertCard(inToken);
+    await insertTestCard(store, inMandate);
+    await insertTestCard(store, inToken);
     await store.insertMandate(mandate({ cardId: inMandate.id, createdAt: daysAfterCutoff(1) }));
     await insertTestRevealToken(
       store,

@@ -4,7 +4,7 @@ import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
-import { cardRecord } from '../store/test-cards.js';
+import { cardRecord, insertTestCard } from '../store/test-cards.js';
 import { panAad } from './aad.js';
 import { EnvelopeVaultProvider } from './envelope.js';
 
@@ -52,7 +52,7 @@ async function storeWithReadableCard() {
     value: '4242424242424242',
     aad: panAad(TENANT, id),
   });
-  await store.insertCard(cardRecord({ id, tenantId: TENANT, userId: id, vaultRef }));
+  await insertTestCard(store, cardRecord({ id, tenantId: TENANT, userId: id, vaultRef }));
   return store;
 }
 
@@ -67,7 +67,7 @@ describe('buildApp', () => {
       cardRecord({ tenantId: TENANT, vaultRef: 'not-a-reference' }),
       cardRecord({ tenantId: TENANT, vaultRef: 'not-a-reference-either' }),
     ];
-    for (const card of broken) await store.insertCard(card);
+    for (const card of broken) await insertTestCard(store, card);
 
     const { app } = await buildApp({ config, store });
     try {

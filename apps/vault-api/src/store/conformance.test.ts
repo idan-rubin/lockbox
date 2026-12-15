@@ -7,6 +7,7 @@ import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { InMemoryStore } from './memory.js';
 import { PostgresStore } from './postgres.js';
+import { insertTestCard } from './test-cards.js';
 import { insertTestRevealToken } from './test-tokens.js';
 import type {
   CardRecord,
@@ -104,9 +105,73 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     store = await make();
   });
 
+  it('reserves the last slot once and counts deleted rows until the purge', async () => {
+    const tenant = randomUUID();
+    const other = randomUUID();
+    await store.ensureTenant(tenant, 'one');
+    await store.ensureTenant(other, 'two');
+    const limits = { perUser: 1, perTenant: 2, rowsPerTenant: 3 };
+    const first = card(tenant, 'alice');
+    expect(await store.reserveCard(first, limits)).toBe(true);
+    expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(false);
+    expect(await store.listActiveCards(tenant, 'alice')).toEqual([]);
+    const candidates = [card(tenant, 'bob'), card(tenant, 'carol')];
+    const results = await Promise.all(candidates.map((c) => store.reserveCard(c, limits)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const winner = candidates[results.indexOf(true)];
+    if (!winner) throw new Error('Missing winning reservation');
+    await store.insertCard(first);
+    await store.insertCard(winner);
+    expect(await store.reserveCard(card(tenant, 'dave'), limits)).toBe(false);
+    expect(await store.reserveCard(card(other, 'alice'), limits)).toBe(true);
+
+    await store.deactivateCard(tenant, 'alice', first.id);
+    const replacement = card(tenant, 'alice');
+    expect(await store.reserveCard(replacement, limits)).toBe(true);
+    await store.insertCard(replacement);
+    await store.deactivateCard(tenant, 'alice', replacement.id);
+    expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(false);
+    expect(await store.purgeInactiveCards(new Date(Date.now() + 1000), 1)).toBe(1);
+    expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(true);
+  });
+
+  it('binds the slot to the card, tenant and user and consumes it only once', async () => {
+    const c = card(randomUUID(), 'alice');
+    const other = randomUUID();
+    await store.ensureTenant(c.tenantId, 'one');
+    await store.ensureTenant(other, 'two');
+    const limits = { perUser: 1, perTenant: 1, rowsPerTenant: 1 };
+    expect(await store.reserveCard(c, limits)).toBe(true);
+    expect(await store.hasCardReservation(c)).toBe(true);
+    for (const change of [{ userId: 'bob' }, { tenantId: other }, { id: randomUUID() }]) {
+      const wrong = { ...c, ...change };
+      await store.releaseCardReservation(wrong);
+      await expect(store.insertCard(wrong)).rejects.toThrow();
+    }
+    expect(await store.reserveCard(card(c.tenantId, 'bob'), limits)).toBe(false);
+    await store.insertCard(c);
+    expect(await store.hasCardReservation(c)).toBe(false);
+    await expect(store.insertCard(c)).rejects.toThrow();
+    expect(await store.listActiveCards(c.tenantId, 'alice')).toEqual([c]);
+  });
+
+  it('makes the first completed save the default even when another save started first', async () => {
+    const tenant = randomUUID();
+    await store.ensureTenant(tenant, 'one');
+    const limits = { perUser: 2, perTenant: 2, rowsPerTenant: 2 };
+    const first = card(tenant, 'alice');
+    const second = card(tenant, 'alice');
+    expect(await store.reserveCard(first, limits)).toBe(true);
+    expect(await store.reserveCard(second, limits)).toBe(true);
+    await store.insertCard(second);
+    await store.insertCard(first);
+    const active = await store.listActiveCards(tenant, 'alice');
+    expect(active.filter((c) => c.isDefault)).toEqual([second]);
+  });
+
   it('never leaks a card, mandate, or default lookup across tenants', async () => {
     const c = card(TENANT_A, 'user-1');
-    await store.insertCard(c);
+    await insertTestCard(store, c);
     const m = mandate(TENANT_A, 'user-1');
     await store.insertMandate(m);
 
@@ -119,7 +184,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
 
   it('binds reveal-token consume to the owning user', async () => {
     const c = card(TENANT_A, 'owner');
-    await store.insertCard(c);
+    await insertTestCard(store, c);
     const tok = revealToken(TENANT_A, 'owner', c.id);
     await insertTestRevealToken(store, tok);
     expect(await store.consumeRevealToken(tok, 'attacker', () => new Date())).toBeNull();
@@ -180,7 +245,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
 
   it('lets only one concurrent reveal consume a single-use token', async () => {
     const c = card(TENANT_A, 'racer');
-    await store.insertCard(c);
+    await insertTestCard(store, c);
     const tok = revealToken(TENANT_A, 'racer', c.id);
     await insertTestRevealToken(store, tok);
     const now = new Date();
@@ -256,7 +321,7 @@ describe.each(impls)('Store vault references: %s', (_name, make) => {
       (c, i) => ({ ...c, vaultRef: `ref-${i}` }),
     );
     const deleted = card(TENANT_B, 'user-4');
-    for (const c of [...kept, deleted]) await store.insertCard(c);
+    for (const c of [...kept, deleted]) await insertTestCard(store, c);
     await store.deactivateCard(TENANT_B, 'user-4', deleted.id);
 
     const pages: CardVaultRef[][] = [];
@@ -278,7 +343,7 @@ describe.each(impls)('Store vault references: %s', (_name, make) => {
   it('replaces a vault reference only while the stored one still matches', async () => {
     const store = await make();
     const c = { ...card(TENANT_A, 'user-1'), vaultRef: 'old' };
-    await store.insertCard(c);
+    await insertTestCard(store, c);
 
     expect(await store.replaceCardVaultRef(TENANT_B, c.id, 'old', 'new')).toBe(false);
     expect(await store.replaceCardVaultRef(TENANT_A, c.id, 'stale', 'new')).toBe(false);

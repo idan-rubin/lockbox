@@ -32,6 +32,7 @@
         "$TURBO_ROOT$/.gitignore",
         "$TURBO_ROOT$/.github/dependabot.yml",
         "$TURBO_ROOT$/.github/workflows/ci.yml",
+        "$TURBO_ROOT$/.github/workflows/containers.yml",
         "$TURBO_ROOT$/apps/hosted-fields/Dockerfile",
         "$TURBO_ROOT$/apps/hosted-fields/index.html",
         "$TURBO_ROOT$/apps/hosted-fields/nginx*",

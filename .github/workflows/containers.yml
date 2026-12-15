@@ -149,12 +149,30 @@ jobs:
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [version, package]
+    environment: container-release
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
       packages: write
     steps:
+      # GitHub creates a missing environment without protection rules.
+      - name: Require independent approval for this container release
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg actor "$GITHUB_ACTOR" --arg trigger "$GITHUB_TRIGGERING_ACTOR" '
+              any(.[];
+                (.user.login // "" | ascii_downcase) as $reviewer |
+                .state == "approved" and
+                any(.environments[]; .name == "container-release") and
+                $reviewer != "" and $reviewer != ($actor | ascii_downcase) and
+                $reviewer != ($trigger | ascii_downcase)
+              )' ||
+            { echo "Require an independent reviewer to approve container-release for this run."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -1,8 +1,23 @@
 import type { Clock } from '../clock.js';
-import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import {
   apiKeys,
+  cardReservations,
   cards,
   mandates,
   pendingAdminAudits,
@@ -10,12 +25,20 @@ import {
   tenants,
 } from '../db/schema.js';
 import { databaseErrorCode } from '../errors.js';
-import { adminAudit, type AdminChange, type PendingAdminAudit, revealKeyRefusal } from './types.js';
+import {
+  adminAudit,
+  type AdminChange,
+  hasCardCapacity,
+  type PendingAdminAudit,
+  revealKeyRefusal,
+} from './types.js';
 import type {
   AdminChangeResult,
   ApiKeyKind,
   ApiKeyRecord,
+  CardLimits,
   CardRecord,
+  CardReservation,
   CardVaultRef,
   MandateRecord,
   NewApiKey,
@@ -185,8 +208,101 @@ export class PostgresStore implements Store {
     await this.db.delete(pendingAdminAudits).where(eq(pendingAdminAudits.id, id));
   }
 
-  async insertCard(card: CardRecord): Promise<void> {
-    await this.db.insert(cards).values(card);
+  // The tenant row exists even before the first card. Take its lock before counting so
+  // the next READ COMMITTED statement sees the previous writer's reservation or card.
+  private async lockCardTenant(tx: Pick<Database, 'select'>, tenantId: string) {
+    const [tenant] = await tx
+      .select({ status: tenants.status })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .for('update');
+    return tenant?.status === 'active';
+  }
+
+  async reserveCard(
+    { id, tenantId, userId }: CardReservation,
+    limits: CardLimits,
+  ): Promise<boolean> {
+    return this.db.transaction(
+      async (tx) => {
+        if (!(await this.lockCardTenant(tx, tenantId))) return false;
+        const [saved] = await tx
+          .select({
+            rows: count(),
+            active: count(sql`case when ${cards.isActive} then 1 end`),
+            user: count(
+              sql`case when ${cards.isActive} and ${cards.userId} = ${userId} then 1 end`,
+            ),
+          })
+          .from(cards)
+          .where(eq(cards.tenantId, tenantId));
+        const [held] = await tx
+          .select({
+            rows: count(),
+            user: count(sql`case when ${cardReservations.userId} = ${userId} then 1 end`),
+          })
+          .from(cardReservations)
+          .where(eq(cardReservations.tenantId, tenantId));
+        if (!saved || !held) throw new Error('Card count unavailable');
+        if (
+          !hasCardCapacity(
+            limits,
+            saved.user + held.user,
+            saved.active + held.rows,
+            saved.rows + held.rows,
+          )
+        ) {
+          return false;
+        }
+        await tx.insert(cardReservations).values({ id, tenantId, userId });
+        return true;
+      },
+      { isolationLevel: 'read committed' },
+    );
+  }
+
+  private matchesReservation({ id, tenantId, userId }: CardReservation) {
+    return and(
+      eq(cardReservations.id, id),
+      eq(cardReservations.tenantId, tenantId),
+      eq(cardReservations.userId, userId),
+    );
+  }
+
+  async hasCardReservation(slot: CardReservation): Promise<boolean> {
+    // A plain read can see a reservation while its replacement card is committing.
+    const rows = await this.db
+      .select({ id: cardReservations.id })
+      .from(cardReservations)
+      .where(this.matchesReservation(slot))
+      .for('update');
+    return rows.length > 0;
+  }
+
+  async releaseCardReservation(slot: CardReservation): Promise<void> {
+    await this.db.delete(cardReservations).where(this.matchesReservation(slot));
+  }
+
+  async insertCard(card: Omit<CardRecord, 'isDefault'>): Promise<void> {
+    const { tenantId, userId } = card;
+    await this.db.transaction(
+      async (tx) => {
+        if (!(await this.lockCardTenant(tx, tenantId))) throw new Error('Inactive tenant');
+        const [slot] = await tx
+          .delete(cardReservations)
+          .where(this.matchesReservation(card))
+          .returning({ id: cardReservations.id });
+        if (!slot) throw new Error('Missing card reservation');
+        const existing = tx
+          .select({ id: cards.id })
+          .from(cards)
+          .where(
+            and(eq(cards.tenantId, tenantId), eq(cards.userId, userId), eq(cards.isActive, true)),
+          );
+        await tx.insert(cards).values({ ...card, isDefault: card.isActive && notExists(existing) });
+      },
+      { isolationLevel: 'read committed' },
+    );
   }
 
   async getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null> {

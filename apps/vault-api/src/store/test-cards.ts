@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { CardRecord } from './types.js';
+import type { CardRecord, Store } from './types.js';
 
 export function cardRecord(overrides: Partial<CardRecord> = {}): CardRecord {
   const now = new Date();
@@ -25,4 +25,15 @@ export function cardRecord(overrides: Partial<CardRecord> = {}): CardRecord {
     updatedAt: now,
     ...overrides,
   };
+}
+
+export async function insertTestCard(store: Store, card: CardRecord): Promise<void> {
+  await store.ensureTenant(card.tenantId, card.tenantId);
+  const reserved = await store.reserveCard(card, {
+    perUser: Infinity,
+    perTenant: Infinity,
+    rowsPerTenant: Infinity,
+  });
+  if (!reserved) throw new Error('Could not reserve test card');
+  await store.insertCard(card);
 }
