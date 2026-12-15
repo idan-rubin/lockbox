@@ -39,9 +39,11 @@ function labelledSecurityCode(value: string): boolean {
   );
 }
 
-function containsPan(value: string, pan?: string): boolean {
+function containsPan(value: string, field: string, pan?: string): boolean {
+  // A numeric mailbox and domain can look like a card number when joined.
+  const boundary = field === 'email' ? /[^\d\s\p{Pd}]+/u : /[^\d\s\p{P}\p{S}]+/u;
   // Match complete digit groups so an apartment number or expiry can sit beside a PAN.
-  for (const part of value.split(/[^\d\s\p{Pd}]+/u)) {
+  for (const part of value.split(boundary)) {
     const groups = part.match(/\d+/g) ?? [];
     if (pan && groups.join('').includes(pan)) return true;
     for (let start = 0; start < groups.length; start++) {
@@ -66,7 +68,7 @@ export function containsCardData(
 ): boolean {
   const normalized = value.normalize('NFKC');
   const compact = normalized.replace(/[^\p{L}\p{N}]/gu, '');
-  if (compact === cvv || labelledSecurityCode(normalized) || containsPan(normalized, pan)) {
+  if (compact === cvv || labelledSecurityCode(normalized) || containsPan(normalized, field, pan)) {
     return true;
   }
   if (field === 'zip_code' || (field === 'country' && /^\d{3}$/.test(compact))) return false;

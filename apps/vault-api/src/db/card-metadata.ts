@@ -38,12 +38,12 @@ async function migrateCard(db: Database, vault: VaultProvider, logger: Logger, c
   const match = and(eq(cards.id, cardId), eq(cards.tenantId, tenantId));
   const omitted: string[] = [];
   let metadataRef: string | null = null;
-  let updated = false;
+  let updated: boolean;
   try {
-    await db.transaction(async (tx) => {
+    updated = await db.transaction(async (tx) => {
       // A concurrent replica may already have migrated the row since we read the page.
       const [row] = await tx.select().from(cards).where(and(match, hasPlaintext)).for('update');
-      if (!row) return;
+      if (!row) return false;
       const input = legacyMetadata(row, omitted);
       if (input) {
         if (vault.storesExternally) {
@@ -66,27 +66,27 @@ async function migrateCard(db: Database, vault: VaultProvider, logger: Logger, c
         .where(match)
         .returning({ id: cards.id });
       if (!saved) throw new Error('Card metadata update did not apply');
-      updated = true;
+      return true;
     });
   } catch (cause) {
     logger.error(
       { tenantId, cardId, code: databaseErrorCode(cause) },
       'card_metadata_migration_failed',
     );
-    if (metadataRef !== null) {
+    const vaultRef = metadataRef;
+    if (vaultRef !== null) {
       try {
-        // A lost COMMIT reply can leave the new reference in use. Wait for that
-        // transaction before deciding whether the provider object is safe to remove.
-        const [stored] = updated
-          ? await db
-              .select({ metadataRef: cards.metadataRef })
-              .from(cards)
-              .where(match)
-              .for('update')
-          : [];
-        if (stored?.metadataRef !== metadataRef) {
-          await vault.delete({ tenantId, vaultRef: metadataRef });
-        }
+        // Another replica can reuse the same provider object as soon as we roll back.
+        // Keep the row locked from the reference check through the provider delete.
+        await db.transaction(async (tx) => {
+          const [stored] = await tx
+            .select({ metadataRef: cards.metadataRef })
+            .from(cards)
+            .where(match)
+            .for('update');
+          if (!stored) throw new Error('Missing card during metadata cleanup');
+          if (stored.metadataRef !== vaultRef) await vault.delete({ tenantId, vaultRef });
+        });
       } catch {
         logger.error({ tenantId, cardId }, 'card_metadata_cleanup_unconfirmed');
       }

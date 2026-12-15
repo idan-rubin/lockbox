@@ -88,10 +88,10 @@ it('preserves older text formats while omitting only fields containing a card nu
     await client.exec(await readFile('drizzle/0000_init.sql', 'utf8'));
     await client.exec(`
       insert into cards (tenant_id,user_id,vault_ref,last4,brand,exp_month,exp_year,
-        cardholder_name,email,billing_line1,billing_city,billing_state,billing_country)
+        cardholder_name,email,billing_line1,billing_city,billing_state,billing_zip,billing_country)
       values (gen_random_uuid(),'older','ref','4242','visa',12,2030,
         repeat('A',257),'8613800000004@example.com',E'1 Main Street\\nUnit 2',
-        '4242424242424242 12/30','Apt 5 4242 4242 4242 4242','840');
+        '4242424242424242 12/30','Apt 5 4242 4242 4242 4242','4242.4242/4242_4242','840');
     `);
     await client.exec(await readFile('drizzle/0003_protect_card_metadata.sql', 'utf8'));
     const vault = new EnvelopeVaultProvider(new LocalKms('current', 'test-key'));
@@ -112,8 +112,8 @@ it('preserves older text formats while omitting only fields containing a card nu
       email: '8613800000004@example.com',
       billing: { line1: '1 Main Street\nUnit 2', country: '840' },
     });
-    expect(log.warn).toHaveBeenCalledTimes(2);
-    for (const field of ['city', 'state']) {
+    expect(log.warn).toHaveBeenCalledTimes(3);
+    for (const field of ['city', 'state', 'zip_code']) {
       expect(log.warn).toHaveBeenCalledWith(
         { tenantId: row.tenantId, cardId: row.id, field },
         'card_metadata_field_omitted',
@@ -143,21 +143,30 @@ async function existingCard() {
   return { client, db, row, vault, log };
 }
 
+async function rejectCardUpdate(client: PGlite) {
+  await client.exec(`
+    create function refuse_update() returns trigger language plpgsql as $$
+    begin raise exception 'must never log %', OLD.email; end $$;
+    create trigger fail_update before update on cards for each row execute function refuse_update()
+  `);
+}
+
 it('removes an uncommitted vault write and keeps the original details for the next start', async () => {
   const { client, db, row, vault, log } = await existingCard();
   try {
-    await client.exec(`
-      create function refuse_update() returns trigger language plpgsql as $$
-      begin raise exception 'must never log %', OLD.email; end $$;
-      create trigger fail_update before update on cards for each row execute function refuse_update()
-    `);
-    const remove = vi.spyOn(vault, 'delete');
+    await rejectCardUpdate(client);
+    let deletingInTransaction = false;
+    const remove = vi.spyOn(vault, 'delete').mockImplementation(() => {
+      deletingInTransaction = client.isInTransaction();
+      return Promise.resolve();
+    });
     vi.spyOn(vault, 'store').mockResolvedValueOnce({ vaultRef: 'temporary-ref' });
     await expect(migrateCardMetadata(db, vault, log)).rejects.toThrow('migration failed');
     expect(remove).toHaveBeenCalledExactlyOnceWith({
       tenantId: row.tenantId,
       vaultRef: 'temporary-ref',
     });
+    expect(deletingInTransaction).toBe(true);
     expect(log.error).toHaveBeenCalledWith(
       { tenantId: row.tenantId, cardId: row.id, code: 'P0001' },
       'card_metadata_migration_failed',
@@ -174,6 +183,56 @@ it('removes an uncommitted vault write and keeps the original details for the ne
       billing: { line1: row.billingLine1, city: row.billingCity, country: row.billingCountry },
     });
     expect(log.warn).not.toHaveBeenCalled();
+  } finally {
+    await client.close();
+  }
+});
+
+it('keeps a shared vault record claimed by another replica between rollback and cleanup', async () => {
+  const { client, db, row, log } = await existingCard();
+  const vault = new ProviderBackedVault({ baseUrl: 'https://vault.example', token: 'test' });
+  try {
+    await rejectCardUpdate(client);
+    const save = vi.spyOn(vault, 'store').mockResolvedValue({ vaultRef: 'shared-ref' });
+    const remove = vi.spyOn(vault, 'delete').mockResolvedValue(undefined);
+    const run = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementationOnce(async (work) => {
+      try {
+        return await run(work);
+      } catch (cause) {
+        await client.exec('drop trigger fail_update on cards');
+        await migrateCardMetadata(db, vault, migrationLog());
+        throw cause;
+      }
+    });
+
+    await expect(migrateCardMetadata(db, vault, log)).rejects.toThrow('migration failed');
+    expect(save.mock.calls.map(([input]) => input.idempotencyKey)).toEqual([row.id, row.id]);
+    expect(await db.select().from(schema.cards)).toMatchObject([
+      { metadataRef: 'shared-ref', cardholderName: null, email: null },
+    ]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(log.error).toHaveBeenCalledTimes(1);
+  } finally {
+    await client.close();
+  }
+});
+
+it('leaves the vault record for reconciliation when cleanup cannot lock the card', async () => {
+  const { client, db, row, vault, log } = await existingCard();
+  try {
+    await rejectCardUpdate(client);
+    const run = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction')
+      .mockImplementationOnce(run)
+      .mockRejectedValueOnce(new Error('database offline'));
+    const remove = vi.spyOn(vault, 'delete');
+    await expect(migrateCardMetadata(db, vault, log)).rejects.toThrow('migration failed');
+    expect(remove).not.toHaveBeenCalled();
+    expect(log.error).toHaveBeenCalledWith(
+      { tenantId: row.tenantId, cardId: row.id },
+      'card_metadata_cleanup_unconfirmed',
+    );
   } finally {
     await client.close();
   }

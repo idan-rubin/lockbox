@@ -69,6 +69,21 @@ describe('card metadata', () => {
     },
   );
 
+  it.each(['card_holder', ...Object.keys(billing)])(
+    'rejects card numbers separated by punctuation in %s',
+    async (field) => {
+      const { app, vault } = await buildTestApp();
+      const save = vi.spyOn(vault, 'store');
+      for (const separator of ['.', '/', ',', '_', '*', '@']) {
+        const value = ['4242', '4242', '4242', '4242'].join(separator);
+        const input = field in billing ? { billing: { [field]: value } } : { [field]: value };
+        expect((await tokenize(app, input)).statusCode).toBe(400);
+      }
+      expect(save).not.toHaveBeenCalled();
+      await app.close();
+    },
+  );
+
   it('preserves names, addresses, numeric country codes and contact numbers', async () => {
     const { app, store, vault } = await buildTestApp();
     for (const email of [

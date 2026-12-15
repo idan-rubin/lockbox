@@ -591,8 +591,10 @@ to adjust this for your card count and vault latency. The deploy sets the startu
 probe, progress deadline and rollout timeout together.
 
 If a row fails, `card_metadata_migration_failed` identifies the tenant and card.
-The API removes an uncommitted vault write and checks the stored reference if
-the commit reply was lost. If the provider never returned a reference or you see
+After a failed write to the database, the API locks the card again and checks
+its saved reference. If the card already uses the vault record, the API keeps it.
+Otherwise it holds the lock until deletion finishes so another replica cannot
+claim the record during cleanup. If the provider never returned a reference or you see
 `card_metadata_cleanup_unconfirmed`, reconcile the external vault using the IDs
 and associated data above. Restart with this version to resume. Committed rows
 stay migrated. Keep the old pods stopped and apply your retention policy to

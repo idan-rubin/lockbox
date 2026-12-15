@@ -117,10 +117,10 @@ time. It rejects requests that include a tenant key.
 
 Keep card numbers and security codes in their designated fields. Tokenization
 returns `400 validation_error` for a field containing the submitted card number,
-including when formatted with spaces or dashes and surrounded by other digits.
-Other 13–19 digit candidates must have a recognized card prefix and pass Luhn
-to be flagged. The check keeps digit groups on either side of `@`, `.` or `/`
-separate.
+even when surrounded by other digits. In names and billing fields, the check
+ignores spaces and punctuation between digits. In email addresses, it keeps
+digit groups on either side of `@`, `.` or `/` separate. Other 13–19 digit
+candidates must have a recognized card prefix and pass Luhn to be flagged.
 
 The API also rejects copies of the submitted CVV and common security-code labels
 such as `CVV123`, `CVV is 123`, `CSC 123` and `123 CVV`.
