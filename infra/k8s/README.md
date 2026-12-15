@@ -316,19 +316,19 @@ commands above generate both.
   them out of `lockbox-secrets` again when it no longer does: `LOCKBOX_REVEAL_DAILY_CAP`
   (default 1000), `LOCKBOX_RETENTION_DAYS` (default 90), `LOCKBOX_AUDIT_RETENTION_DAYS`
   (default 400, at least 365), `LOCKBOX_MAX_CARDS_PER_USER` (default 20),
-  `LOCKBOX_MAX_CARDS_PER_TENANT` (default 10,000), and
+  `LOCKBOX_MAX_CARDS_PER_TENANT` (default 10,000),
+  `LOCKBOX_MAX_CARD_ROWS_PER_USER` (default 200) and
   `LOCKBOX_MAX_CARD_ROWS_PER_TENANT` (default 20,000). Each is a whole
   number from 1 up. [SECURITY.md](../../SECURITY.md) says what each one does.
-- Size the row limit for active cards plus deletions during retention. The startup
-  migration adds `card_reservations`. Existing cards count immediately and remain
-  readable and deletable above the new limits. Use the same limits on every replica.
+- Size both row limits for active cards plus deletions during retention. The startup
+  migrations add `card_reservations` and clear default flags on deleted cards.
+  Existing cards count immediately and remain readable and deletable above the new
+  limits. Use the same limits on every replica.
   Finish rolling out the vault before relying on the limits across replicas.
-- Investigate `card_storage_unconfirmed`, `card_cleanup_failed` and reservations
-  left after a crash. A reservation keeps counting until the write or cleanup is
-  confirmed. After draining in-flight saves, reconcile the tenant and card IDs with
-  the provider using the associated data `<tenantId>:<cardId>:pan`. Release only
-  the matching reservation once no provider object or saved card remains. Never
-  expire reservations by age alone.
+- A refused connection or failed host lookup releases the slot. A timeout or a
+  failed cleanup can leave a reservation. Check `card_storage_unconfirmed` for the
+  affected secret type and `card_cleanup_failed` for failed cleanup. Use the
+  [reservation commands](#reconciling-card-reservations) after a crash or failed save.
 - A shorter retention period deletes data at the next purge, which runs a minute after a pod
   starts. The deploy therefore refuses to lower `LOCKBOX_RETENTION_DAYS` or
   `LOCKBOX_AUDIT_RETENTION_DAYS` below the value `lockbox-secrets` holds, also when the
@@ -336,6 +336,29 @@ commands above generate both.
   lifts the refusal for that one run. When the secret holds no period and a vault already
   runs, the deploy compares with the vault's default (90 and 400 days); only a first deploy,
   with no vault running, is not compared.
+
+### Reconciling card reservations
+
+Run these commands inside a vault pod. Listing returns only tenant and card IDs and
+creation times. A reservation can belong to a save still in progress.
+
+```sh
+node dist/admin.js list-card-reservations --tenant "$TENANT_ID"
+```
+
+Drain in-flight saves. Use the provider's records for `<tenantId>:<cardId>:pan` and
+`<tenantId>:<cardId>:cvv` to confirm that neither object remains. Resolve any
+outstanding write or cleanup first. Pass the confirmation flag only after checking both objects.
+The command cannot query the provider by associated data.
+
+```sh
+node dist/admin.js release-card-reservation --tenant "$TENANT_ID" \
+  --card-id "$CARD_ID" --confirm-provider-clean
+```
+
+A release requires a matching reservation older than 15 minutes and no saved card.
+Age alone never releases a slot. If audit delivery fails, check the list again.
+Retrying delivers pending events even when the reservation has already been removed.
 
 ### Network policies
 
@@ -423,7 +446,9 @@ does not start in production without the list.
 4. It applies the network policies, then the workloads, then the ingress: a Traefik
    `IngressRoute` and a cert-manager `Certificate`. Use a Traefik controller and CRD
    that support [route access logging](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/crd/http/ingressroute/).
-   The hosted-fields route sets `observability.accessLogs` to `false`. Verify with a
+   Before building images or changing the cluster, the script uses `kubectl explain`
+   to check for the field in the installed schema. The hosted-fields route sets
+   `observability.accessLogs` to `false`. Verify with a
    harmless marker in the path and query that ingress and downstream logs omit both.
 5. It waits for the rollout. The image digests and a hash of the settings go out in one
    apply, so a deploy is one rollout. A changed value in `lockbox-secrets` changes the hash
@@ -790,6 +815,8 @@ kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>
 - `set-tenant-status --tenant <uuid> --status active|suspended` suspends a tenant or makes
   it active again. A tenant that is not `active` gets `403 Tenant is not active`, and its
   reveal tokens are refused until it is active again.
+- `list-card-reservations` and `release-card-reservation` help
+  [reconcile interrupted saves](#reconciling-card-reservations).
 - `verify-keys` and `rewrap-keys` check the stored cards and move them to the current key.
   Steps 5 and 6 of
   [the first deploy](#before-the-first-deploy-over-a-vault-that-already-stores-cards) show
@@ -802,12 +829,12 @@ kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>
   {"command":"purge","tokens":0,"mandates":0,"cards":0,"audit":0}
   ```
 
-Each change made with `issue-key`, `rotate-key`, `revoke-key` or `set-tenant-status` writes
-an audit row with the actor `admin-cli`. A revocation or status change saves its pending
-audit event in the same database transaction. If audit delivery fails, the change stays in
-effect and the command exits with an error. Retry the command to deliver any pending events
-for that tenant. The scheduled purge also retries pending events across tenants. Each
-event keeps its original time and is recorded once. As with any
+Key changes, tenant status changes, reservation listings and reservation releases write
+audit rows with the actor `admin-cli`. A revocation, status change or reservation
+release saves its pending audit event in the same database transaction. If audit delivery
+fails, the change stays in effect and the command exits with an error. Retry the command
+to deliver any pending events for that tenant. The scheduled purge also retries pending
+events across tenants. Each event keeps its original time and is recorded once. As with any
 `revoke-key` rerun, this also ends reveal tokens opened since the first run.
 
 These commands have no sign-in of their own. Whoever may `kubectl exec` into the `lockbox`

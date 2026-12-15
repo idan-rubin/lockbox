@@ -113,7 +113,7 @@ time. It rejects requests that include a tenant key.
 
 Saving a card returns `400 validation_error` when the user or tenant reaches a
 [card limit](SECURITY.md#monitoring--incident-response-pci-dss-req-10-11). Deleted
-cards count toward the tenant's storage limit until purged. The tenant shares
+cards count toward both user and tenant storage limits until purged. The tenant shares
 100 tokenization attempts per minute across keys and sessions. On `429`, wait
 for the interval in `Retry-After` before retrying.
 

@@ -9,6 +9,14 @@ import {
 
 const TIMEOUT_MS = 5000;
 
+function failedBeforeConnect(cause: unknown): boolean {
+  if (cause instanceof AggregateError) {
+    return cause.errors.length > 0 && cause.errors.every(failedBeforeConnect);
+  }
+  if (!cause || typeof cause !== 'object' || !('code' in cause)) return false;
+  return cause.code === 'ECONNREFUSED' || cause.code === 'ENOTFOUND';
+}
+
 const storeSchema = z.object({ id: z.string().min(1) });
 const revealSchema = z.object({ value: z.string() });
 
@@ -48,7 +56,10 @@ export class ProviderBackedVault implements VaultProvider {
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
-    }).catch(() => {
+    }).catch((err: unknown) => {
+      if (err instanceof Error && failedBeforeConnect(err.cause)) {
+        throw new Error('Vault connection failed');
+      }
       throw new UnconfirmedVaultWrite('Vault store response unavailable');
     });
     if (!res.ok) {

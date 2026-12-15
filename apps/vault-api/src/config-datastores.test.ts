@@ -9,6 +9,7 @@ describe('retention and limit settings', () => {
       LOCKBOX_AUDIT_RETENTION_DAYS: 400,
       LOCKBOX_MAX_CARDS_PER_USER: 20,
       LOCKBOX_MAX_CARDS_PER_TENANT: 10_000,
+      LOCKBOX_MAX_CARD_ROWS_PER_USER: 200,
       LOCKBOX_MAX_CARD_ROWS_PER_TENANT: 20_000,
     });
   });
@@ -21,6 +22,7 @@ describe('retention and limit settings', () => {
       LOCKBOX_AUDIT_RETENTION_DAYS: '365',
       LOCKBOX_MAX_CARDS_PER_USER: '1',
       LOCKBOX_MAX_CARDS_PER_TENANT: '1',
+      LOCKBOX_MAX_CARD_ROWS_PER_USER: '1',
       LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '1',
     });
     expect(config).toMatchObject({
@@ -29,6 +31,7 @@ describe('retention and limit settings', () => {
       LOCKBOX_AUDIT_RETENTION_DAYS: 365,
       LOCKBOX_MAX_CARDS_PER_USER: 1,
       LOCKBOX_MAX_CARDS_PER_TENANT: 1,
+      LOCKBOX_MAX_CARD_ROWS_PER_USER: 1,
       LOCKBOX_MAX_CARD_ROWS_PER_TENANT: 1,
     });
   });
@@ -43,6 +46,7 @@ describe('retention and limit settings', () => {
     ['LOCKBOX_AUDIT_RETENTION_DAYS', '400.5'],
     ['LOCKBOX_MAX_CARDS_PER_USER', '0'],
     ['LOCKBOX_MAX_CARDS_PER_TENANT', '0'],
+    ['LOCKBOX_MAX_CARD_ROWS_PER_USER', '1.5'],
     ['LOCKBOX_MAX_CARD_ROWS_PER_TENANT', '1.5'],
   ])('rejects %s=%s', (name, value) => {
     expect(() => loadConfig({ NODE_ENV: 'test', [name]: value })).toThrow(name);

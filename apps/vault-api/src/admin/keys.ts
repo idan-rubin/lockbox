@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { parseArgs, type ParseArgsConfig } from 'node:util';
+import type { ParseArgsConfig } from 'node:util';
 import { freeText } from '@lockbox/types';
 import { z } from 'zod';
 import { flushAdminAudits, recordAdminEvent } from '../audit/admin.js';
@@ -8,6 +8,7 @@ import { isAddressRange } from '../auth/address-ranges.js';
 import { hashSecret } from '../auth/keys.js';
 import { describeError } from '../logging.js';
 import type { ApiKeyRecord, Store, TenantStatus } from '../store/types.js';
+import { optionValues, uuid } from './options.js';
 
 export type KeyCommand =
   'issue-key' | 'rotate-key' | 'list-keys' | 'revoke-key' | 'set-tenant-status';
@@ -53,9 +54,6 @@ const DEFAULT_OVERLAP_HOURS = 24;
 const MAX_OVERLAP_HOURS = 8760;
 const MAX_NAME_LENGTH = 200;
 
-// Any UUID the database stores, whatever its version. The database reads capitals as small
-// letters, so the commands do the same.
-const uuid = z.guid().transform((id) => id.toLowerCase());
 const keyModes = z.enum(['live', 'test']);
 const tenantStatuses = z.enum(['active', 'suspended']);
 const tenantName = freeText(MAX_NAME_LENGTH).min(1);
@@ -97,33 +95,6 @@ export function isKeyCommand(command: string | undefined): command is KeyCommand
   return command !== undefined && Object.hasOwn(options, command);
 }
 
-/** The options after the command, or null when the command does not take them as they are. */
-function optionValues(
-  command: KeyCommand,
-  args: readonly string[],
-): Record<string, unknown> | null {
-  const commandOptions: NonNullable<ParseArgsConfig['options']> = options[command];
-  try {
-    const { values, tokens } = parseArgs({
-      args: [...args],
-      options: commandOptions,
-      strict: true,
-      allowPositionals: false,
-      tokens: true,
-    });
-    // An option given twice would silently keep its last value.
-    const seen = new Set<string>();
-    for (const token of tokens) {
-      if (token.kind !== 'option') continue;
-      if (seen.has(token.name) && commandOptions[token.name]?.multiple !== true) return null;
-      seen.add(token.name);
-    }
-    return values;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Reads a key or tenant command and its arguments. Null when an argument is missing, unknown,
  * repeated or not a value the command takes: the caller prints the usage.
@@ -131,7 +102,7 @@ function optionValues(
 export function parseKeyCommand(args: readonly string[]): KeyCommandInput | null {
   const [command, ...rest] = args;
   if (!isKeyCommand(command)) return null;
-  const values = optionValues(command, rest);
+  const values = optionValues(options[command], rest);
   if (values === null) return null;
   switch (command) {
     case 'issue-key': {

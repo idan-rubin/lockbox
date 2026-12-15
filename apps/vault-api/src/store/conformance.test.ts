@@ -110,7 +110,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     const other = randomUUID();
     await store.ensureTenant(tenant, 'one');
     await store.ensureTenant(other, 'two');
-    const limits = { perUser: 1, perTenant: 2, rowsPerTenant: 3 };
+    const limits = { perUser: 1, perTenant: 2, rowsPerUser: 3, rowsPerTenant: 3 };
     const first = card(tenant, 'alice');
     expect(await store.reserveCard(first, limits)).toBe(true);
     expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(false);
@@ -135,12 +135,69 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
     expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(true);
   });
 
+  it('counts held and deleted rows per user without exhausting the tenant', async () => {
+    const tenant = randomUUID();
+    const limits = { perUser: 3, perTenant: 4, rowsPerUser: 2, rowsPerTenant: 4 };
+    const deleted = card(tenant, 'alice');
+    await insertTestCard(store, deleted);
+    await store.deactivateCard(tenant, 'alice', deleted.id);
+    expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(true);
+    expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(false);
+    expect(await store.reserveCard(card(tenant, 'bob'), limits)).toBe(true);
+    await store.purgeInactiveCards(new Date(Date.now() + 1000), 10);
+    expect(await store.reserveCard(card(tenant, 'alice'), limits)).toBe(true);
+  });
+
+  it('rejects a deleted default target and keeps the next saved card as default', async () => {
+    const tenant = randomUUID();
+    const old = card(tenant, 'alice');
+    await insertTestCard(store, old);
+    await store.deactivateCard(tenant, 'alice', old.id);
+    expect(await store.setDefaultCard(tenant, 'alice', old.id)).toBe(false);
+    const current = card(tenant, 'alice');
+    await insertTestCard(store, current);
+    expect(await store.setDefaultCard(tenant, 'alice', old.id)).toBe(false);
+    expect((await store.getCard(tenant, 'alice', current.id))?.isDefault).toBe(true);
+  });
+
+  it('releases only an old reservation for the named tenant and queues one audit', async () => {
+    const tenantId = randomUUID();
+    const slot = card(tenantId, 'alice');
+    await store.ensureTenant(tenantId, 'one');
+    const limits = { perUser: 1, perTenant: 1, rowsPerUser: 1, rowsPerTenant: 1 };
+    expect(await store.reserveCard(slot, limits)).toBe(true);
+    const [held] = await store.listCardReservations(tenantId);
+    if (!held) throw new Error('Missing reservation');
+    expect(held.id).toBe(slot.id);
+    expect(held.createdAt).toBeInstanceOf(Date);
+    const change = { event: 'card_reservation_released', tenantId, cardId: slot.id } as const;
+    const later = new Date(held.createdAt.getTime() + 16 * 60_000);
+    const other = randomUUID();
+    expect(await store.listCardReservations(other)).toEqual([]);
+    expect((await store.applyAdminChange({ ...change, tenantId: other }, later)).changed).toBe(
+      false,
+    );
+    expect((await store.applyAdminChange(change, held.createdAt)).changed).toBe(false);
+    expect(await store.hasCardReservation(slot)).toBe(true);
+    expect(await store.pendingAdminAudits(tenantId)).toEqual([]);
+    const attempts = await Promise.all([
+      store.applyAdminChange(change, later),
+      store.applyAdminChange(change, later),
+    ]);
+    expect(attempts.filter((result) => result.changed)).toHaveLength(1);
+    expect(await store.pendingAdminAudits(tenantId)).toMatchObject([
+      { event: change.event, tenantId, reason: `card=${slot.id}` },
+    ]);
+    expect(await store.listCardReservations(tenantId)).toEqual([]);
+    expect(await store.reserveCard(card(tenantId, 'alice'), limits)).toBe(true);
+  });
+
   it('binds the slot to the card, tenant and user and consumes it only once', async () => {
     const c = card(randomUUID(), 'alice');
     const other = randomUUID();
     await store.ensureTenant(c.tenantId, 'one');
     await store.ensureTenant(other, 'two');
-    const limits = { perUser: 1, perTenant: 1, rowsPerTenant: 1 };
+    const limits = { perUser: 1, perTenant: 1, rowsPerUser: 1, rowsPerTenant: 1 };
     expect(await store.reserveCard(c, limits)).toBe(true);
     expect(await store.hasCardReservation(c)).toBe(true);
     for (const change of [{ userId: 'bob' }, { tenantId: other }, { id: randomUUID() }]) {
@@ -158,7 +215,7 @@ describe.each(impls)('Store conformance: %s', (_name, make) => {
   it('makes the first completed save the default even when another save started first', async () => {
     const tenant = randomUUID();
     await store.ensureTenant(tenant, 'one');
-    const limits = { perUser: 2, perTenant: 2, rowsPerTenant: 2 };
+    const limits = { perUser: 2, perTenant: 2, rowsPerUser: 2, rowsPerTenant: 2 };
     const first = card(tenant, 'alice');
     const second = card(tenant, 'alice');
     expect(await store.reserveCard(first, limits)).toBe(true);

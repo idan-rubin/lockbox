@@ -164,6 +164,7 @@ export async function buildApp(options: BuildAppOptions) {
     cardLimits: {
       perUser: config.LOCKBOX_MAX_CARDS_PER_USER,
       perTenant: config.LOCKBOX_MAX_CARDS_PER_TENANT,
+      rowsPerUser: config.LOCKBOX_MAX_CARD_ROWS_PER_USER,
       rowsPerTenant: config.LOCKBOX_MAX_CARD_ROWS_PER_TENANT,
     },
     revealDailyCap: config.LOCKBOX_REVEAL_DAILY_CAP,

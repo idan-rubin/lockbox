@@ -14,10 +14,16 @@ import {
   isKeyCommand,
   KEY_COMMAND_USAGE,
   type KeyCommand,
-  type KeyCommandInput,
   parseKeyCommand,
   runKeyCommand,
 } from './keys.js';
+import {
+  isReservationCommand,
+  parseReservationCommand,
+  RESERVATION_USAGE,
+  type ReservationCommand,
+  runReservationCommand,
+} from './reservations.js';
 
 export interface AdminDeps {
   store: Store;
@@ -37,14 +43,16 @@ interface KeyDeps extends AdminDeps {
 }
 
 type MaintenanceCommand = 'verify-keys' | 'rewrap-keys' | 'purge';
-export type AdminCommand = MaintenanceCommand | KeyCommand;
+export type AdminCommand = MaintenanceCommand | KeyCommand | ReservationCommand;
 
 const PAGE_SIZE = 200;
 // Each failure can take a key-service deadline, so a service that is down must end the run.
 const MAX_FAILURES_IN_A_ROW = 10;
 export const USAGE = [
   'usage: node dist/admin.js <command>',
-  ...['verify-keys', 'rewrap-keys', 'purge', ...KEY_COMMAND_USAGE].map((line) => `  ${line}`),
+  ...['verify-keys', 'rewrap-keys', 'purge', ...KEY_COMMAND_USAGE, ...RESERVATION_USAGE].map(
+    (line) => `  ${line}`,
+  ),
 ].join('\n');
 
 function isMaintenanceCommand(command: string | undefined): command is MaintenanceCommand {
@@ -52,15 +60,24 @@ function isMaintenanceCommand(command: string | undefined): command is Maintenan
 }
 
 export function isAdminCommand(command: string | undefined): command is AdminCommand {
-  return isMaintenanceCommand(command) || isKeyCommand(command);
+  return isMaintenanceCommand(command) || isKeyCommand(command) || isReservationCommand(command);
 }
 
-function parseAdminInvocation(
-  args: readonly string[],
-): MaintenanceCommand | KeyCommandInput | null {
-  const [command] = args;
-  if (isKeyCommand(command)) return parseKeyCommand(args);
-  return args.length === 1 && isMaintenanceCommand(command) ? command : null;
+type AdminAction = (deps: AdminDeps) => Promise<number>;
+
+function parseAdminInvocation(args: readonly string[]): AdminAction | null {
+  const [command, ...rest] = args;
+  if (isReservationCommand(command)) {
+    const input = parseReservationCommand(command, rest);
+    return input && ((deps) => runReservationCommand(input, deps));
+  }
+  if (isKeyCommand(command)) {
+    const input = parseKeyCommand(args);
+    return input && ((deps) => runKeyCommand(input, deps));
+  }
+  if (rest.length || !isMaintenanceCommand(command)) return null;
+  if (command === 'purge') return purge;
+  return (deps) => runKeyMaintenance(command, deps);
 }
 
 /**
@@ -220,8 +237,13 @@ export function runAdmin(args: readonly string[], deps: AdminDeps): Promise<numb
     deps.err(USAGE);
     return Promise.resolve(2);
   }
-  if (typeof command !== 'string') return runKeyCommand(command, deps);
-  if (command === 'purge') return purge(deps);
+  return command(deps);
+}
+
+function runKeyMaintenance(
+  command: 'verify-keys' | 'rewrap-keys',
+  deps: AdminDeps,
+): Promise<number> {
   const { vault } = deps;
   if (!isRewrappable(vault)) {
     deps.err(`${command} needs LOCKBOX_VAULT_PROVIDER=envelope`);

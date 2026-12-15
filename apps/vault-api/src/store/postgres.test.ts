@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
 import { drizzle, type PgliteDatabase } from 'drizzle-orm/pglite';
@@ -49,6 +50,24 @@ function makeCard(overrides: Partial<CardRecord> = {}): CardRecord {
 }
 
 describe('PostgresStore', () => {
+  it('repairs inactive defaults during migration and prevents new ones', async () => {
+    const client = new PGlite();
+    try {
+      const before = drizzle(client, { schema });
+      await client.exec(await readFile('drizzle/0000_init.sql', 'utf8'));
+      const stale = makeCard({ isActive: false, isDefault: true });
+      await before.insert(schema.cards).values(stale);
+      await client.exec(await readFile('drizzle/0002_active_card_defaults.sql', 'utf8'));
+      const [row] = await before.select().from(schema.cards);
+      expect(row?.isDefault).toBe(false);
+      await expect(before.update(schema.cards).set({ isDefault: true })).rejects.toMatchObject({
+        cause: { constraint: 'cards_default_active' },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('round-trips an API key (tenant from the key)', async () => {
     await store.insertApiKey({
       id: randomUUID(),

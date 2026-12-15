@@ -30,6 +30,7 @@ import {
   type AdminChange,
   hasCardCapacity,
   type PendingAdminAudit,
+  reservationReleaseCutoff,
   revealKeyRefusal,
 } from './types.js';
 import type {
@@ -39,6 +40,7 @@ import type {
   CardLimits,
   CardRecord,
   CardReservation,
+  CardReservationInfo,
   CardVaultRef,
   MandateRecord,
   NewApiKey,
@@ -168,18 +170,33 @@ export class PostgresStore implements Store {
     return this.db.transaction(
       async (tx) => {
         // Only the transaction that changes the row creates an event, even with concurrent retries.
-        const [updated] =
-          change.event === 'api_key_revoked'
-            ? await tx
-                .update(apiKeys)
-                .set({ revokedAt: at })
-                .where(and(eq(apiKeys.id, change.keyId), isNull(apiKeys.revokedAt)))
-                .returning({ tenantId: apiKeys.tenantId })
-            : await tx
-                .update(tenants)
-                .set({ status: change.status })
-                .where(and(eq(tenants.id, change.tenantId), ne(tenants.status, change.status)))
-                .returning({ tenantId: tenants.id });
+        let updated: { tenantId: string } | undefined;
+        if (change.event === 'api_key_revoked') {
+          [updated] = await tx
+            .update(apiKeys)
+            .set({ revokedAt: at })
+            .where(and(eq(apiKeys.id, change.keyId), isNull(apiKeys.revokedAt)))
+            .returning({ tenantId: apiKeys.tenantId });
+        } else if (change.event === 'card_reservation_released') {
+          const saved = tx.select({ id: cards.id }).from(cards).where(eq(cards.id, change.cardId));
+          [updated] = await tx
+            .delete(cardReservations)
+            .where(
+              and(
+                eq(cardReservations.tenantId, change.tenantId),
+                eq(cardReservations.id, change.cardId),
+                lt(cardReservations.createdAt, reservationReleaseCutoff(at)),
+                notExists(saved),
+              ),
+            )
+            .returning({ tenantId: cardReservations.tenantId });
+        } else {
+          [updated] = await tx
+            .update(tenants)
+            .set({ status: change.status })
+            .where(and(eq(tenants.id, change.tenantId), ne(tenants.status, change.status)))
+            .returning({ tenantId: tenants.id });
+        }
         if (!updated) return { changed: false, revealTokensEnded: 0 };
         await tx.insert(pendingAdminAudits).values(adminAudit(change, updated.tenantId, at));
         const revealTokensEnded =
@@ -230,7 +247,8 @@ export class PostgresStore implements Store {
           .select({
             rows: count(),
             active: count(sql`case when ${cards.isActive} then 1 end`),
-            user: count(
+            userRows: count(sql`case when ${cards.userId} = ${userId} then 1 end`),
+            userActive: count(
               sql`case when ${cards.isActive} and ${cards.userId} = ${userId} then 1 end`,
             ),
           })
@@ -245,12 +263,12 @@ export class PostgresStore implements Store {
           .where(eq(cardReservations.tenantId, tenantId));
         if (!saved || !held) throw new Error('Card count unavailable');
         if (
-          !hasCardCapacity(
-            limits,
-            saved.user + held.user,
-            saved.active + held.rows,
-            saved.rows + held.rows,
-          )
+          !hasCardCapacity(limits, {
+            userActive: saved.userActive + held.user,
+            userRows: saved.userRows + held.user,
+            tenantActive: saved.active + held.rows,
+            tenantRows: saved.rows + held.rows,
+          })
         ) {
           return false;
         }
@@ -259,6 +277,14 @@ export class PostgresStore implements Store {
       },
       { isolationLevel: 'read committed' },
     );
+  }
+
+  async listCardReservations(tenantId: string): Promise<CardReservationInfo[]> {
+    return this.db
+      .select({ id: cardReservations.id, createdAt: cardReservations.createdAt })
+      .from(cardReservations)
+      .where(eq(cardReservations.tenantId, tenantId))
+      .orderBy(asc(cardReservations.createdAt), asc(cardReservations.id));
   }
 
   private matchesReservation({ id, tenantId, userId }: CardReservation) {
@@ -348,16 +374,19 @@ export class PostgresStore implements Store {
     return rows[0] ?? null;
   }
 
-  async setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  async setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      if (!(await this.lockCardTenant(tx, tenantId))) return false;
+      const owner = and(eq(cards.tenantId, tenantId), eq(cards.userId, userId));
+      const target = and(owner, eq(cards.id, cardId), eq(cards.isActive, true));
+      const [card] = await tx.select({ id: cards.id }).from(cards).where(target).for('update');
+      if (!card) return false;
       await tx
         .update(cards)
         .set({ isDefault: false })
-        .where(and(eq(cards.tenantId, tenantId), eq(cards.userId, userId)));
-      await tx
-        .update(cards)
-        .set({ isDefault: true, updatedAt: new Date() })
-        .where(and(eq(cards.id, cardId), eq(cards.tenantId, tenantId), eq(cards.userId, userId)));
+        .where(and(owner, eq(cards.isDefault, true)));
+      await tx.update(cards).set({ isDefault: true, updatedAt: new Date() }).where(target);
+      return true;
     });
   }
 

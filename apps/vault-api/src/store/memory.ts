@@ -5,6 +5,7 @@ import {
   type AdminChange,
   hasCardCapacity,
   type PendingAdminAudit,
+  reservationReleaseCutoff,
   revealKeyRefusal,
 } from './types.js';
 import type {
@@ -13,6 +14,7 @@ import type {
   CardLimits,
   CardRecord,
   CardReservation,
+  CardReservationInfo,
   CardVaultRef,
   MandateRecord,
   NewApiKey,
@@ -34,7 +36,7 @@ export class InMemoryStore implements Store {
   private readonly tenants = new Map<string, { name: string; status: TenantStatus }>();
   private readonly pendingAudits = new Map<string, PendingAdminAudit>();
   private readonly cards = new Map<string, CardRecord>();
-  private readonly reservations = new Map<string, CardReservation>();
+  private readonly reservations = new Map<string, CardReservation & CardReservationInfo>();
   private readonly mandates = new Map<string, MandateRecord>();
   private readonly revealTokens = new Map<string, RevealTokenRecord>();
 
@@ -120,6 +122,18 @@ export class InMemoryStore implements Store {
       if (!key || key.revokedAt) return Promise.resolve(unchanged);
       key.revokedAt = at;
       tenantId = key.tenantId;
+    } else if (change.event === 'card_reservation_released') {
+      tenantId = change.tenantId;
+      const slot = this.reservations.get(change.cardId);
+      if (
+        !slot ||
+        slot.tenantId !== tenantId ||
+        slot.createdAt >= reservationReleaseCutoff(at) ||
+        this.cards.has(change.cardId)
+      ) {
+        return Promise.resolve(unchanged);
+      }
+      this.reservations.delete(change.cardId);
     } else {
       const tenant = this.tenants.get(change.tenantId);
       if (!tenant || tenant.status === change.status) return Promise.resolve(unchanged);
@@ -160,25 +174,33 @@ export class InMemoryStore implements Store {
     if (this.tenants.get(tenantId)?.status !== 'active' || this.reservations.has(id)) {
       return Promise.resolve(false);
     }
-    let user = 0;
-    let active = 0;
-    let rows = 0;
+    const counts = { userActive: 0, userRows: 0, tenantActive: 0, tenantRows: 0 };
+    const count = (owner: string, active: boolean) => {
+      counts.tenantRows++;
+      if (active) counts.tenantActive++;
+      if (owner === userId) {
+        counts.userRows++;
+        if (active) counts.userActive++;
+      }
+    };
     for (const card of this.cards.values()) {
-      if (card.tenantId !== tenantId) continue;
-      rows++;
-      if (!card.isActive) continue;
-      active++;
-      if (card.userId === userId) user++;
+      if (card.tenantId === tenantId) count(card.userId, card.isActive);
     }
     for (const slot of this.reservations.values()) {
-      if (slot.tenantId !== tenantId) continue;
-      rows++;
-      active++;
-      if (slot.userId === userId) user++;
+      if (slot.tenantId === tenantId) count(slot.userId, true);
     }
-    if (!hasCardCapacity(limits, user, active, rows)) return Promise.resolve(false);
-    this.reservations.set(id, { id, tenantId, userId });
+    if (!hasCardCapacity(limits, counts)) return Promise.resolve(false);
+    this.reservations.set(id, { id, tenantId, userId, createdAt: new Date() });
     return Promise.resolve(true);
+  }
+
+  listCardReservations(tenantId: string): Promise<CardReservationInfo[]> {
+    return Promise.resolve(
+      [...this.reservations.values()]
+        .filter((slot) => slot.tenantId === tenantId)
+        .map(({ id, createdAt }) => ({ id, createdAt: new Date(createdAt) }))
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)),
+    );
   }
 
   private matchesReservation({ id, tenantId, userId }: CardReservation): boolean {
@@ -239,13 +261,17 @@ export class InMemoryStore implements Store {
     return Promise.resolve(def ? { ...def } : null);
   }
 
-  setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void> {
+  setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {
+    const target = this.cards.get(cardId);
+    if (!target?.isActive || target.tenantId !== tenantId || target.userId !== userId) {
+      return Promise.resolve(false);
+    }
     for (const card of this.cards.values()) {
       if (card.tenantId === tenantId && card.userId === userId && card.isActive) {
         card.isDefault = card.id === cardId;
       }
     }
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {

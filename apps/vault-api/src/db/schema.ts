@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   integer,
   numeric,
@@ -10,6 +11,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { AdminChange } from '../store/types.js';
 
 /** A consuming product (e.g. each app gets its own tenant + key pair). */
 export const tenants = pgTable('tenants', {
@@ -74,6 +76,7 @@ export const cards = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    check('cards_default_active', sql`not ${t.isDefault} or ${t.isActive}`),
     index('cards_tenant_user_idx').on(t.tenantId, t.userId),
     // At most one default card per (tenant, user): enforced at the DB so concurrent
     // default-card elections cannot both win.
@@ -142,7 +145,7 @@ export const revealTokens = pgTable(
 export const pendingAdminAudits = pgTable('pending_admin_audits', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull(),
-  event: text('event').$type<'api_key_revoked' | 'tenant_status_changed'>().notNull(),
+  event: text('event').$type<AdminChange['event']>().notNull(),
   reason: text('reason').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
 });

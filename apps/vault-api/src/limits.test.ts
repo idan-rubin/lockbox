@@ -24,6 +24,7 @@ import {
   tokenize,
   USER_ID,
 } from './test-helpers.js';
+import { UnconfirmedVaultWrite } from './vault/provider.js';
 
 const CARD_LIMIT = { error: { code: 'validation_error', message: 'Card limit reached' } };
 const TOO_MANY = { error: { code: 'rate_limited', message: 'Too many requests.' } };
@@ -156,16 +157,73 @@ describe('card capacity across a tenant', () => {
     const send = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
-      .mockRejectedValueOnce(new Error('timeout'));
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }))
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }));
     try {
-      expect((await tokenize(app)).statusCode).toBe(500);
-      expect((await tokenize(app)).statusCode).toBe(500);
+      for (let i = 0; i < 4; i++) expect((await tokenize(app)).statusCode).toBe(500);
       expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
-      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(4);
     } finally {
       send.mockRestore();
       await app.close();
     }
+  });
+
+  it.each(['insert', 'session'])(
+    'continues PAN cleanup if CVV removal fails after %s failure',
+    async (failure) => {
+      const cvv = new InMemoryCvvStore();
+      const { app, store, vault } = await buildTestApp(undefined, undefined, {
+        ...oneCard,
+        options: { cvv },
+      });
+      if (failure === 'insert') vi.spyOn(store, 'insertCard').mockRejectedValueOnce(new Error());
+      else vi.spyOn(cvv, 'put').mockRejectedValueOnce(new Error());
+      const remove = vi.spyOn(vault, 'delete').mockRejectedValueOnce(new Error());
+      const log = vi.spyOn(app.log, 'error');
+      expect((await tokenize(app)).statusCode).toBe(500);
+      expect(remove).toHaveBeenCalledTimes(2);
+      const [held] = await store.listCardReservations(TENANT_ID);
+      expect(log).toHaveBeenCalledWith(
+        { tenantId: TENANT_ID, cardId: held?.id },
+        'card_cleanup_failed',
+      );
+      expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
+    },
+  );
+
+  it('reports an unconfirmed CVV without logging its value and still removes the PAN', async () => {
+    const { app, vault, store } = await buildTestApp(undefined, undefined, oneCard);
+    vi.spyOn(vault, 'store')
+      .mockResolvedValueOnce({ vaultRef: 'pan-ref' })
+      .mockRejectedValueOnce(new UnconfirmedVaultWrite());
+    const log = vi.spyOn(app.log, 'error');
+    const remove = vi.spyOn(vault, 'delete');
+    expect((await tokenize(app)).statusCode).toBe(500);
+    const [held] = await store.listCardReservations(TENANT_ID);
+    expect(log).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, cardId: held?.id, classification: 'cvv' },
+      'card_storage_unconfirmed',
+    );
+    expect(remove).toHaveBeenCalledWith({ tenantId: TENANT_ID, vaultRef: 'pan-ref' });
+    expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
+  });
+
+  it('flags an unconfirmed CVV update on an existing card without reserving another slot', async () => {
+    const { app, service, store, vault } = await buildTestApp(undefined, undefined, oneCard);
+    const { paymentMethod } = (await tokenize(app, { cvv: undefined })).json<TokenizeResponse>();
+    const cardId = paymentMethod.id;
+    vi.spyOn(vault, 'store').mockRejectedValueOnce(new UnconfirmedVaultWrite());
+    const log = vi.spyOn(app.log, 'error');
+    await expect(service.submitCvv(TENANT_ID, USER_ID, cardId, '123')).rejects.toBeInstanceOf(
+      UnconfirmedVaultWrite,
+    );
+    expect(log).toHaveBeenCalledWith(
+      { tenantId: TENANT_ID, cardId, classification: 'cvv' },
+      'card_storage_unconfirmed',
+    );
+    expect(await store.listCardReservations(TENANT_ID)).toEqual([]);
   });
 
   it('keeps the saved card after a lost commit acknowledgement', async () => {

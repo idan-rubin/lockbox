@@ -215,6 +215,7 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
     LOCKBOX_AUDIT_RETENTION_DAYS: '365',
     LOCKBOX_MAX_CARDS_PER_USER: '1',
     LOCKBOX_MAX_CARDS_PER_TENANT: '1500',
+    LOCKBOX_MAX_CARD_ROWS_PER_USER: '300',
     LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '3000',
   };
 
@@ -282,6 +283,13 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
 });
 
 describe('deploy.sh and the cluster kubectl points at', { timeout: 120_000 }, () => {
+  it.each(['local', 'prod'] as const)('checks Traefik before changing %s', (env) => {
+    const run = sandbox().deploy(env, { STUB_OLD_TRAEFIK: '1' });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain('IngressRoute observability.accessLogs');
+    expect(changedNothing(run.calls)).toBe(true);
+  });
+
   it('asks production for the context to deploy to and changes nothing on another one', () => {
     const box = sandbox();
 
@@ -661,6 +669,7 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
       'LOCKBOX_AUDIT_RETENTION_DAYS',
       'LOCKBOX_MAX_CARDS_PER_USER',
       'LOCKBOX_MAX_CARDS_PER_TENANT',
+      'LOCKBOX_MAX_CARD_ROWS_PER_USER',
       'LOCKBOX_MAX_CARD_ROWS_PER_TENANT',
       'LOCKBOX_EXEC_TIMEOUT',
     ]);
@@ -722,6 +731,7 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
         LOCKBOX_AUDIT_RETENTION_DAYS: '400',
         LOCKBOX_MAX_CARDS_PER_USER: '5',
         LOCKBOX_MAX_CARDS_PER_TENANT: '1500',
+        LOCKBOX_MAX_CARD_ROWS_PER_USER: '300',
         LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '3000',
       },
     ]) {

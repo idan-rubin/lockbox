@@ -109,6 +109,7 @@ const configSchema = z.object({
   LOCKBOX_MAX_CARDS_PER_USER: z.coerce.number().int().min(1).default(20),
   LOCKBOX_MAX_CARDS_PER_TENANT: z.coerce.number().int().min(1).default(10_000),
   // Includes deleted cards until the retention purge removes their rows.
+  LOCKBOX_MAX_CARD_ROWS_PER_USER: z.coerce.number().int().min(1).default(200),
   LOCKBOX_MAX_CARD_ROWS_PER_TENANT: z.coerce.number().int().min(1).default(20_000),
 });
 

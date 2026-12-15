@@ -73,6 +73,18 @@ describe('key and tenant commands: arguments', () => {
   const tenant = randomUUID();
   const keyId = randomUUID();
   const unusable: string[][] = [
+    ['list-card-reservations'],
+    ['list-card-reservations', '--tenant', tenant, '--tenant', tenant],
+    ['release-card-reservation', '--tenant', tenant, '--card-id', keyId],
+    ['release-card-reservation', '--tenant', tenant, '--confirm-provider-clean'],
+    [
+      'release-card-reservation',
+      '--tenant',
+      tenant,
+      '--card-id',
+      'bad',
+      '--confirm-provider-clean',
+    ],
     ['issue-key'],
     ['issue-key', '--tenant'],
     ['issue-key', '--tenant', 'tenant-a'],
@@ -146,6 +158,8 @@ describe('key and tenant commands: arguments', () => {
       '  list-keys --tenant <uuid>',
       '  revoke-key --key-id <uuid>',
       '  set-tenant-status --tenant <uuid> --status active|suspended',
+      '  list-card-reservations --tenant <uuid>',
+      '  release-card-reservation --tenant <uuid> --card-id <uuid> --confirm-provider-clean',
     ]);
   });
 
@@ -156,6 +170,59 @@ describe('key and tenant commands: arguments', () => {
     expect(await store.getTenantStatus(tenant)).toBe('active');
     const listed = await report<{ id: string }>('list-keys', '--tenant', tenant.toUpperCase());
     expect(listed.id).toBe(issued.keyId);
+  });
+});
+
+describe('card reservation commands', () => {
+  async function reserve(audit: AuditStore = new InMemoryAuditStore()) {
+    const deps = harness({ audit, clock: makeClock(Date.now()) });
+    const tenantId = randomUUID();
+    const cardId = randomUUID();
+    const slot = { tenantId, id: cardId, userId: 'alice' };
+    await deps.store.ensureTenant(tenantId, 'one');
+    await deps.store.reserveCard(slot, {
+      perUser: 1,
+      perTenant: 1,
+      rowsPerUser: 1,
+      rowsPerTenant: 1,
+    });
+    const args = [
+      'release-card-reservation',
+      '--tenant',
+      tenantId,
+      '--card-id',
+      cardId,
+      '--confirm-provider-clean',
+    ];
+    return { ...deps, slot, tenantId, cardId, args };
+  }
+
+  it('lists only the requested tenant and audits a confirmed release', async () => {
+    const { store, audit, clock, run, report, slot, tenantId, cardId, args } = await reserve();
+    const listed = await report('list-card-reservations', '--tenant', tenantId);
+    const [held] = await store.listCardReservations(tenantId);
+    expect(listed).toEqual({ tenantId, cardId, createdAt: held?.createdAt.toISOString() });
+    expect((await run(...args)).code).toBe(1);
+    expect(await store.hasCardReservation(slot)).toBe(true);
+    clock.advanceMinutes(16);
+    expect(await report(...args)).toEqual({ command: args[0], tenantId, cardId });
+    expect(await store.hasCardReservation(slot)).toBe(false);
+    expect(recorded(audit)).toMatchObject([
+      { event: 'card_reservations_listed', tenantId, reason: 'count=1' },
+      { event: 'card_reservation_released', tenantId, reason: `card=${cardId}` },
+    ]);
+  });
+
+  it('retries the audit after a failed delivery without releasing twice', async () => {
+    const { store, run, clock, slot, tenantId, args } = await reserve(new FailingAuditStore());
+    clock.advanceMinutes(16);
+    expect((await run(...args)).code).toBe(1);
+    expect(await store.hasCardReservation(slot)).toBe(false);
+    expect(await store.pendingAdminAudits(tenantId)).toHaveLength(1);
+    const retry = harness({ store, clock });
+    expect((await retry.run(...args)).code).toBe(1);
+    expect(await store.pendingAdminAudits(tenantId)).toEqual([]);
+    expect(recorded(retry.audit)).toMatchObject([{ event: 'card_reservation_released', tenantId }]);
   });
 });
 

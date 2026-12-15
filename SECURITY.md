@@ -65,8 +65,9 @@ See the [API reference](API.md#authentication) for the headers each route accept
   reveal token is minted, a reveal succeeds or fails, a tenant reaches its daily reveal cap,
   and a sign-in fails. Each of these is logged as `audit_event` and, with PostgreSQL
   configured, inserted into `reveal_events`. Each change made with `issue-key`, `rotate-key`,
-  `revoke-key` or `set-tenant-status` and each run of the retention purge leaves a row as
-  well. `verify-keys`, `rewrap-keys` and `scripts/seed-tenant.sh` leave none.
+  `revoke-key`, `set-tenant-status` or `release-card-reservation` leaves a row as well.
+  The vault also records each reservation listing and retention purge. `verify-keys`,
+  `rewrap-keys` and `scripts/seed-tenant.sh` leave none.
 - **[code]** A row holds the tenant, the user bound to the credential or token, the actor,
   mandate and card IDs, event, outcome, reason code, client address, request ID and time.
   The actor is `key:<key id>`, `session:<session id>`, `admin-cli` for admin commands or
@@ -248,9 +249,10 @@ See the [API reference](API.md#authentication) for the headers each route accept
 - **[code]** Tokenization allows 100 attempts per minute across a tenant's keys and
   sessions, in addition to the existing address and credential limits. Excess requests
   receive `429`. A user can hold `LOCKBOX_MAX_CARDS_PER_USER` active cards (default 20).
-  A tenant can hold `LOCKBOX_MAX_CARDS_PER_TENANT` active cards (default 10,000) and
-  `LOCKBOX_MAX_CARD_ROWS_PER_TENANT` total rows (default 20,000). Deleted cards count
-  toward the row limit until purged. Each save reserves capacity against all three
+  A tenant can hold `LOCKBOX_MAX_CARDS_PER_TENANT` active cards (default 10,000).
+  Storage limits include active cards and deleted cards until purged. The defaults are
+  200 rows per user (`LOCKBOX_MAX_CARD_ROWS_PER_USER`) and 20,000 per tenant
+  (`LOCKBOX_MAX_CARD_ROWS_PER_TENANT`). Each save reserves capacity against all four
   limits before contacting the vault. A full quota returns `400`.
 - **[code]** The client address in rate limits, in audit rows and in the check of a key's
   address ranges is taken from the forwarded headers of the proxies listed in

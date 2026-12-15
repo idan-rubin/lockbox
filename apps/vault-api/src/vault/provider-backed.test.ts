@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UnconfirmedVaultWrite } from './provider.js';
 import { ProviderBackedVault } from './provider-backed.js';
 
 const vault = new ProviderBackedVault({ baseUrl: 'https://vault.test', token: 'tok' });
@@ -41,6 +42,26 @@ describe('ProviderBackedVault', () => {
     expect(vaultRef).toBe('ref-123');
     expect(calls[0]?.url).toBe('https://vault.test/v1/secrets');
     expect((calls[0]?.init?.headers as Record<string, string>).authorization).toBe('Bearer tok');
+  });
+
+  it('treats a group of connection attempts as unsent only when all failed before connecting', async () => {
+    const refused = { code: 'ECONNREFUSED' };
+    const reset = { code: 'ECONNRESET' };
+    const failed = (errors: unknown[]) =>
+      new TypeError('fetch failed', { cause: new AggregateError(errors) });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockRejectedValueOnce(failed([refused, refused]))
+        .mockRejectedValueOnce(failed([refused, reset]))
+        .mockRejectedValueOnce(failed([])),
+    );
+    const store = () =>
+      vault.store({ tenantId: 't', classification: 'cvv', value: '123', aad: 't:c:cvv' });
+    await expect(store()).rejects.toThrow('Vault connection failed');
+    await expect(store()).rejects.toBeInstanceOf(UnconfirmedVaultWrite);
+    await expect(store()).rejects.toBeInstanceOf(UnconfirmedVaultWrite);
   });
 
   it('reveals a secret by reference', async () => {

@@ -32,6 +32,7 @@ export async function insertTestCard(store: Store, card: CardRecord): Promise<vo
   const reserved = await store.reserveCard(card, {
     perUser: Infinity,
     perTenant: Infinity,
+    rowsPerUser: Infinity,
     rowsPerTenant: Infinity,
   });
   if (!reserved) throw new Error('Could not reserve test card');

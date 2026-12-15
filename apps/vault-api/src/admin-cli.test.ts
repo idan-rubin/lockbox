@@ -14,6 +14,8 @@ const USAGE = `${[
   '  list-keys --tenant <uuid>',
   '  revoke-key --key-id <uuid>',
   '  set-tenant-status --tenant <uuid> --status active|suspended',
+  '  list-card-reservations --tenant <uuid>',
+  '  release-card-reservation --tenant <uuid> --card-id <uuid> --confirm-provider-clean',
 ].join('\n')}\n`;
 const TENANT = '11111111-1111-4111-8111-111111111111';
 
