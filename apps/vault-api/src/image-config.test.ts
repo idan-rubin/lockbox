@@ -312,6 +312,11 @@ describe('the container release', () => {
       '      contents: write',
       '      packages: write',
     ]);
+    const triggers = block(workflow, 'on:').filter((line) => /^ {2}\S/.test(line));
+    expect(triggers).toEqual(['  pull_request:', '  workflow_dispatch:']);
+    expect(publish).toContain(
+      "    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'",
+    );
     expect(publish).toContain('    environment: container-release');
     expect(publish).toContain('    needs: [version, package]');
     expect(publish).toContain('      contents: write');
@@ -325,26 +330,102 @@ describe('the container release', () => {
     ['no reviews', [], 1],
     ['a rejection', [{ state: 'rejected', environments: [{ name: 'container-release' }] }], 1],
     ['another environment', [approval('wallet-release')], 1],
-    ['the tag creator', [approval('container-release', 'Publisher')], 1],
+    ['the release initiator', [approval('container-release', 'Publisher')], 1],
     ['the rerun initiator', [approval('container-release', 'operator')], 1],
     ['an independent reviewer', [approval('container-release')], 0],
   ] as const)('checks the run’s approval history with %s', (_label, reviews, expected) => {
+    const result = checkApproval('1', reviews);
+    expect(result.stderr).toContain('api repos/test/lockbox/actions/runs/42/approvals');
+    expect(result.status, result.stderr).toBe(expected);
+  });
+
+  it('refuses a rerun before reading the original approval, even when only publish is retried', () => {
+    const result = checkApproval('2', [approval('container-release')]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).not.toContain('/approvals');
+    expect(result.stdout).toContain('Start a new run');
+  });
+
+  function checkApproval(attempt: string, reviews: readonly unknown[]) {
     const gate = block(steps, '        run: |').join('\n');
     const gh = 'gh() { echo "$*" >&2; echo "$REVIEWS"; }';
-    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', gh + '\n' + gate], {
+    return spawnSync('bash', ['-eo', 'pipefail', '-c', gh + '\n' + gate], {
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
         GITHUB_REPOSITORY: 'test/lockbox',
         GITHUB_RUN_ID: '42',
+        GITHUB_RUN_ATTEMPT: attempt,
         GITHUB_ACTOR: 'publisher',
         GITHUB_TRIGGERING_ACTOR: 'operator',
         REVIEWS: JSON.stringify(reviews),
       },
     });
-    expect(result.stderr).toContain('api repos/test/lockbox/actions/runs/42/approvals');
+  }
+
+  it.each([
+    ['refs/heads/v1.2.3', 'success', 1],
+    ['refs/tags/v1.2.4', 'success', 1],
+    ['refs/tags/v1.2.3', 'failure', 1],
+    ['refs/tags/v1.2.3', 'success', 0],
+  ] as const)('checks a fresh run for %s with main CI %s', (ref, ci, expected) => {
+    const step = block(
+      workflow,
+      '      - name: Require a matching tag and successful main CI for this commit',
+    );
+    expect(step).toContain("        if: github.event_name == 'workflow_dispatch'");
+    const check = block(step, '        run: |').join('\n');
+    const gh = 'gh() { echo "$*" >&2; echo "$CONCLUSION"; }';
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', gh + '\n' + check], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REPOSITORY: 'test/lockbox',
+        GITHUB_REF: ref,
+        GITHUB_SHA: 'abc123',
+        VERSION: '1.2.3',
+        CONCLUSION: ci,
+      },
+    });
     expect(result.status, result.stderr).toBe(expected);
+    if (expected === 0) expect(result.stderr).toContain('branch=main&event=push&head_sha=abc123');
   });
+
+  it.each([
+    ['push', 'refs/tags/v1.2.3', '1', 1],
+    ['pull_request', 'refs/tags/v1.2.3', '1', 1],
+    ['workflow_dispatch', 'refs/heads/v1.2.3', '1', 1],
+    ['workflow_dispatch', 'refs/tags/v1.2.3', '2', 1],
+    ['workflow_dispatch', 'refs/tags/v1.2.3', '1', 0],
+  ] as const)(
+    'checks the publish script for %s on %s attempt %s',
+    (event, ref, attempt, expected) => {
+      const dir = mkdtempSync(join(tmpdir(), 'lockbox-publish-'));
+      try {
+        const result = spawnSync('bash', ['-c', 'gh() { echo "$*"; exit 0; }\nsource "$SCRIPT"'], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            SCRIPT: join(REPO_ROOT, 'scripts/publish-images.sh'),
+            VERSION: '1.2.3',
+            IMAGE_ROOT: 'ghcr.io/test/lockbox',
+            GITHUB_REPOSITORY: 'test/lockbox',
+            GITHUB_SHA: 'abc123',
+            GITHUB_RUN_ID: '42',
+            GITHUB_EVENT_NAME: event,
+            GITHUB_REF: ref,
+            GITHUB_RUN_ATTEMPT: attempt,
+          },
+        });
+        expect(result.status, result.stderr).toBe(expected);
+        if (expected === 0) expect(result.stdout).toContain('run download 42');
+        else expect(result.stdout).toBe('');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   function approval(name: string, login = 'reviewer') {
     return { state: 'approved', environments: [{ name }], user: { login } };

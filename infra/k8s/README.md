@@ -165,9 +165,11 @@ docker build -t lockbox/hosted-fields:test -f apps/hosted-fields/Dockerfile .
 bash scripts/smoke-images.sh lockbox/vault-api:test lockbox/hosted-fields:test --e2e
 ```
 
-To publish, wait for CI on the chosen `main` commit to pass. Push its matching
-`vX.Y.Z` tag. Have a different release administrator review the build and approve
-the deployment. The workflow publishes the scanned images to GHCR and attaches the
+Container publishing is manual. Wait for CI on the chosen `main` commit to pass,
+then push its matching `vX.Y.Z` tag. The tag alone starts no release. To request
+publication, run `gh workflow run containers.yml --ref vX.Y.Z` for that tag.
+Have a different release administrator review the build and approve the deployment.
+The workflow publishes the scanned images to GHCR and attaches the
 archives, checksums, registry digests and bills of materials to the GitHub Release.
 For the first release, verify both packages' visibility in GitHub Packages and
 test anonymous pulls before advertising public registry access. The `wallet-v*`
@@ -178,6 +180,11 @@ inspect the draft and both registry packages. Delete an incomplete draft and
 retry only after confirming that no image tags were pushed for that version.
 If any tags were pushed, keep the draft for investigation and use a new patch
 version for the next release.
+
+Only the first attempt of a run can publish. GitHub keeps approval history across
+attempts. To retry an unpublished version, repeat the manual command for the
+existing tag. The new run checks main CI, builds and tests fresh artifacts,
+and requires a new approval.
 
 ### Publish the wallet SDK
 

@@ -283,8 +283,9 @@ See the [API reference](API.md#authentication) for the headers each route accept
   Only the publish job has package write access. It checks the run's `wallet-release`
   approval, tag, package metadata and SHA-256 digest, then publishes that tarball with
   package scripts disabled.
-- **[code]** The container publish job checks the run's `container-release` approval
-  before checkout. The reviewer must be independent of the original and rerun actors.
+- **[code]** The container publish job accepts only the first attempt of a manual run
+  on the version tag. It checks for independent `container-release` approval before checkout.
+  A retry requires a new run on the same tag, with its own artifacts and approval history.
 - **[operational]** Protect `main` and restrict creation of `v*` and `wallet-v*` tags to
   release administrators. Block tag updates and deletion. Configure required reviewers
   on [both release environments](infra/k8s/README.md#release-a-version) and restrict each
