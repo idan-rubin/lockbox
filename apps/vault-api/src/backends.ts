@@ -11,6 +11,7 @@ import { type CvvStore, InMemoryCvvStore } from './cvv/store.js';
 import type { RedisErrorLog } from './logging.js';
 import { InMemoryStore } from './store/memory.js';
 import type { Store, TenantStatus } from './store/types.js';
+import type { VaultProvider } from './vault/provider.js';
 
 const REDIS_TIMEOUT_MS = 2000;
 
@@ -20,6 +21,7 @@ export interface Backends {
   audit: AuditStore;
   revocations: SessionRevocationStore;
   redis?: Redis;
+  migrateCardMetadata?: (vault: VaultProvider) => Promise<void>;
   dispose: () => Promise<void>;
 }
 
@@ -36,6 +38,7 @@ export async function createBackends(
   const disposers: Array<() => Promise<void>> = [];
 
   let store: Store;
+  let migrateCardMetadata: Backends['migrateCardMetadata'];
   let audit: AuditStore = new InMemoryAuditStore();
   if (config.DATABASE_URL) {
     const [
@@ -52,7 +55,12 @@ export async function createBackends(
     await withMigrationConnection(config.DATABASE_URL, (db) =>
       migrate(db, { migrationsFolder: config.LOCKBOX_MIGRATIONS_DIR }),
     );
-    const conn = createPostgres(config.DATABASE_URL);
+    const url = config.DATABASE_URL;
+    migrateCardMetadata = async (vault) => {
+      const { migrateCardMetadata: migrateRows } = await import('./db/card-metadata.js');
+      await withMigrationConnection(url, (db) => migrateRows(db, vault));
+    };
+    const conn = createPostgres(url);
     store = new PostgresStore(conn.db);
     audit = new PostgresAuditStore(conn.db);
     disposers.push(conn.close);
@@ -102,6 +110,7 @@ export async function createBackends(
     audit,
     revocations,
     redis,
+    migrateCardMetadata,
     dispose: async () => {
       for (const disposer of disposers) await disposer();
     },

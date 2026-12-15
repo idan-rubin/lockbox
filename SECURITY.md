@@ -16,8 +16,10 @@ data through GitHub's [private reporting form](https://github.com/idan-rubin/loc
 - **No real card data anywhere.** Source, tests, fixtures, logs, screenshots, and CI
   must only ever contain network test card numbers (e.g. `4242 4242 4242 4242`).
 - **Never log** PAN, CVV, reveal tokens, or secret keys. Logging is redaction-enforced.
-- **Protect PANs at rest.** The envelope provider stores encrypted PANs with wrapped
-  data keys. With an external vault, the card record stores the provider's reference.
+- **Protect card numbers and metadata at rest.** The vault seals the name, email and
+  billing fields separately from the card number. Each record is bound to its tenant,
+  card and purpose. Listing cards opens only the metadata and returns only the name
+  from it. PostgreSQL rejects writes to the former plaintext columns.
 - **CVV is transient.** Use the shortest window needed for authorization. See the
   [CVV handling requirements](#cvv-handling) below.
 - **Reveal is privileged.** A single-use reveal token is short-lived, audited and bound
@@ -61,11 +63,12 @@ See the [API reference](API.md#authentication) for the headers each route accept
 ## Audit logging & retention (PCI-DSS Req 10)
 
 - **[code]** The vault records an audit event when a mandate is created, a session token is
-  minted or revoked, a card is saved, made the default or deleted, a CVV is submitted, a
-  reveal token is minted, a reveal succeeds or fails, a tenant reaches its daily reveal cap,
-  and a sign-in fails. Each of these is logged as `audit_event` and, with PostgreSQL
-  configured, inserted into `reveal_events`. Each change made with `issue-key`, `rotate-key`,
-  `revoke-key`, `set-tenant-status` or `release-card-reservation` leaves a row as well.
+  minted or revoked, a nonempty card list is requested, a card is saved, made the default
+  or deleted, a CVV is submitted, a reveal token is minted, a reveal succeeds or fails,
+  a tenant reaches its daily reveal cap, and a sign-in fails. Each of these is logged as
+  `audit_event` and, with PostgreSQL configured, inserted into `reveal_events`. Each change
+  made with `issue-key`, `rotate-key`, `revoke-key`, `set-tenant-status` or
+  `release-card-reservation` leaves a row as well.
   The vault also records each reservation listing and retention purge. `verify-keys`,
   `rewrap-keys` and `scripts/seed-tenant.sh` leave none.
 - **[code]** A row holds the tenant, the user bound to the credential or token, the actor,
@@ -179,8 +182,8 @@ See the [API reference](API.md#authentication) for the headers each route accept
 - **[code]** A vault can hold one previous local key beside its KMS
   (`LOCKBOX_KMS_PREVIOUS_KEY_ID`, `LOCKBOX_KMS_PREVIOUS_SECRET`). It only decrypts.
 - **[code]** Before the vault listens, it wraps and unwraps a throwaway data key with its
-  current key, reads the key id of every stored card, and for each key it holds unwraps the
-  data key of up to three cards that key wrapped. It refuses to start if the round trip
+  current key, checks both references on each stored card, and tries up to three wrapped
+  data keys for each key it holds. It refuses to start if the round trip
   fails, if any card names a key it does not hold, or if a key it holds unwraps none of the
   cards tried for it.
 - **[code]** `node dist/admin.js verify-keys` counts the stored cards by the key that wrapped
@@ -197,11 +200,9 @@ See the [API reference](API.md#authentication) for the headers each route accept
 
 ## Data retention & purge (PCI-DSS Req 3)
 
-- **[code]** Deleting a card deletes its CVV from the vault provider and the cache and its
-  card number from an external vault, then clears the card's row: the stored record (with the
-  envelope provider, the encrypted card number and its wrapped key), the last four digits,
-  the expiry, and the cardholder's name, email and billing address. The row itself stays,
-  with its ids and the card brand, until the purge removes it.
+- **[code]** Deleting a card removes the CVV from the cache and deletes the CVV, card
+  number and metadata from the provider. The vault clears both durable references,
+  the last four digits and expiry. The row keeps its ids and card brand until the purge.
 - **[code]** Every vault replica runs a purge one minute after it starts and then every 24
   hours. It deletes reveal tokens that expired more than `LOCKBOX_RETENTION_DAYS` ago
   (default 90), mandates older than that which no reveal token names, deleted cards last
@@ -327,10 +328,10 @@ The code has the following limits. Plan for each one.
 - **[code]** **The first purge of a large backlog.** It is slow for mandates. Their reveal
   tokens were deleted just before, and until the database refreshes its statistics each
   batch of mandates reads whole tables.
-- **[code]** **Cards deleted before this release.** Their rows keep the last four digits, the
-  expiry and the cardholder's name, email and billing address: the release before cleared
-  only the stored record. The purge removes such a row once it is past
-  `LOCKBOX_RETENTION_DAYS`.
+- **[operational]** **Upgrading from plaintext card metadata.** Stop old writers before
+  upgrading. The first API start migrates existing rows. Historical copies in logs,
+  replicas and backups need separate retention controls. See the
+  [upgrade procedure](infra/k8s/README.md#upgrading-card-metadata).
 
 ## Scope note (PCI)
 

@@ -51,7 +51,7 @@ export const cardReservations = pgTable(
   (t) => [index('card_reservations_tenant_user_idx').on(t.tenantId, t.userId)],
 );
 
-/** A saved card. The PAN lives in the vault provider; we keep only a reference + metadata. */
+/** A saved card. Separate references let the card list read a name without opening the PAN. */
 export const cards = pgTable(
   'cards',
   {
@@ -63,6 +63,8 @@ export const cards = pgTable(
     brand: text('brand').notNull(),
     expMonth: integer('exp_month').notNull(),
     expYear: integer('exp_year').notNull(),
+    metadataRef: text('metadata_ref'),
+    // Only the upgrade from plaintext storage reads these columns.
     cardholderName: text('cardholder_name'),
     email: text('email'),
     billingLine1: text('billing_line1'),
@@ -76,6 +78,10 @@ export const cards = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    check(
+      'cards_no_plaintext_metadata',
+      sql`num_nonnulls(${t.cardholderName}, ${t.email}, ${t.billingLine1}, ${t.billingCity}, ${t.billingState}, ${t.billingZip}, ${t.billingCountry}) = 0`,
+    ),
     check('cards_default_active', sql`not ${t.isDefault} or ${t.isActive}`),
     index('cards_tenant_user_idx').on(t.tenantId, t.userId),
     // At most one default card per (tenant, user): enforced at the DB so concurrent

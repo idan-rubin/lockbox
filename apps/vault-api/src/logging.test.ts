@@ -29,7 +29,7 @@ beforeAll(async () => {
   // The tenant id is not a uuid, so the database refuses the statement.
   failedQuery = await db
     .insert(schema.cards)
-    .values(cardRecord({ id: randomUUID(), ...BOUND }))
+    .values({ ...cardRecord({ id: randomUUID() }), ...BOUND })
     .then(
       () => undefined,
       (err: unknown) => err,

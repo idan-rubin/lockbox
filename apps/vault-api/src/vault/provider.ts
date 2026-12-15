@@ -1,5 +1,5 @@
 /** Classification of a stored secret — drives handling and retention. */
-export type SecretClassification = 'pan' | 'cvv';
+export type SecretClassification = 'pan' | 'cvv' | 'metadata';
 
 export interface StoreInput {
   tenantId: string;

@@ -111,6 +111,13 @@ contains `id`, `cardType`, `lastFourDigits` and `expiryDate`. For a saved card,
 the CVV endpoint accepts a three- or four-digit string and returns its expiry
 time. It rejects requests that include a tenant key.
 
+Keep card numbers and security codes in their designated fields. Tokenization
+rejects card-number patterns, labelled security codes and copies of the submitted
+CVV in the name, email or billing fields with `400 validation_error`. A field
+consisting of three or four digits is accepted only for a postal code, provided
+it differs from the submitted CVV. A street address such as `123 Main Street`
+remains valid.
+
 Saving a card returns `400 validation_error` when the user or tenant reaches a
 [card limit](SECURITY.md#monitoring--incident-response-pci-dss-req-10-11). Deleted
 cards count toward both user and tenant storage limits until purged.

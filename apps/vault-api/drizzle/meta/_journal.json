@@ -22,6 +22,13 @@
       "when": 1797355069627,
       "tag": "0002_active_card_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797364447470,
+      "tag": "0003_protect_card_metadata",
+      "breakpoints": true
     }
   ]
 }

@@ -11,6 +11,7 @@ export type AuditEvent =
   | 'reveal_cap_reached'
   | 'auth_failed'
   | 'card_saved'
+  | 'cards_listed'
   | 'card_deleted'
   | 'card_default_set'
   | 'cvv_submitted'

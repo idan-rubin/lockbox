@@ -12,7 +12,7 @@ async function main(): Promise<void> {
   const redisErrors = new RedisErrorLog();
   const backends = await createBackends(config, redisErrors);
   await seedApiKeys(backends.store, config);
-  const { app, audit } = await buildApp({
+  const { app, audit, vault } = await buildApp({
     config,
     store: backends.store,
     cvv: backends.cvv,
@@ -20,6 +20,7 @@ async function main(): Promise<void> {
     revocations: backends.revocations,
     rateLimitRedis: backends.redis,
   });
+  await backends.migrateCardMetadata?.(vault);
   redisErrors.logTo(app.log);
   if (config.LOCKBOX_ALLOW_LOCAL_KMS) {
     app.log.warn('local_kms_allowed_for_development');

@@ -13,6 +13,7 @@ import type {
   ApiKeyRecord,
   CardLimits,
   CardRecord,
+  CardRefField,
   CardReservation,
   CardReservationInfo,
   CardVaultRef,
@@ -286,13 +287,7 @@ export class InMemoryStore implements Store {
       last4: '',
       expMonth: 0,
       expYear: 0,
-      cardholderName: null,
-      email: null,
-      billingLine1: null,
-      billingCity: null,
-      billingState: null,
-      billingZip: null,
-      billingCountry: null,
+      metadataRef: null,
       updatedAt: new Date(),
     } satisfies Partial<CardRecord>);
     return Promise.resolve(true);
@@ -303,7 +298,7 @@ export class InMemoryStore implements Store {
       .filter((card) => card.vaultRef !== '' && (afterId === null || card.id > afterId))
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .slice(0, limit)
-      .map(({ id, tenantId, vaultRef }) => ({ id, tenantId, vaultRef }));
+      .map(({ id, tenantId, vaultRef, metadataRef }) => ({ id, tenantId, vaultRef, metadataRef }));
     return Promise.resolve(refs);
   }
 
@@ -312,12 +307,13 @@ export class InMemoryStore implements Store {
     cardId: string,
     from: string,
     to: string,
+    field: CardRefField = 'vaultRef',
   ): Promise<boolean> {
     const card = this.cards.get(cardId);
-    if (!card || card.tenantId !== tenantId || card.vaultRef !== from) {
+    if (!card || card.tenantId !== tenantId || card[field] !== from) {
       return Promise.resolve(false);
     }
-    card.vaultRef = to;
+    card[field] = to;
     return Promise.resolve(true);
   }
 

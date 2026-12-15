@@ -86,7 +86,11 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
       },
       async (req) => {
         const auth = await browserAuth(req);
-        return deps.service.listPaymentMethods(auth.tenantId, auth.userId);
+        return deps.service.listPaymentMethods(
+          auth.tenantId,
+          auth.userId,
+          requestContext(req, auth),
+        );
       },
     );
 

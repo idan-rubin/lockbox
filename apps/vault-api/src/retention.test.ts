@@ -113,7 +113,7 @@ describe('purgeExpired', () => {
     const activeCard = cardRecord({
       isDefault: true,
       tenantId: TENANT,
-      cardholderName: 'Test Cardholder',
+      metadataRef: 'metadata-ref',
       createdAt: daysAgo(900),
       updatedAt: daysAgo(900),
     });

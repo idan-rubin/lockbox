@@ -365,9 +365,9 @@ creation times. A reservation can belong to a save still in progress.
 node dist/admin.js list-card-reservations --tenant "$TENANT_ID"
 ```
 
-Drain in-flight saves. Use the provider's records for `<tenantId>:<cardId>:pan` and
-`<tenantId>:<cardId>:cvv` to confirm that neither object remains. Resolve any
-outstanding write or cleanup first. Pass the confirmation flag only after checking both objects.
+Drain in-flight saves. Check the provider's records for `<tenantId>:<cardId>:pan`,
+`<tenantId>:<cardId>:metadata` and `<tenantId>:<cardId>:cvv`. Resolve any outstanding
+write or cleanup. Pass the confirmation flag only once all three objects are gone.
 The command cannot query the provider by associated data.
 
 ```sh
@@ -507,6 +507,8 @@ secret changes but before the rollout reads the new settings with the old image.
 Plan downtime for these production changes. Routine deploys can roll out with
 the vault running.
 
+- **First upgrade from plaintext card metadata.** Stop all old vault pods before the
+  schema migration. See [Upgrading card metadata](#upgrading-card-metadata).
 - **First upgrade from an earlier session token format.** The deploy checks the
   `lockbox/session-format` annotation on the vault pod template. If it is missing or
   differs from this release's format, stop the vault once before upgrading, even if
@@ -545,6 +547,29 @@ database copy before deploying. Allow time for both image builds. Applying the o
 restores the replica count.
 If the deploy fails before that point, the vault stays at zero replicas until you retry
 or restore the previous settings and scale it back up.
+
+### Upgrading card metadata
+
+Before running any command from this version against an existing database, stop
+the old pods as described above. Migration `0003` blocks writes to the former
+plaintext columns. An older binary cannot save cards or read the new metadata.
+
+If you use an external vault, confirm it accepts the `metadata` classification,
+encrypts the JSON value and enforces the associated data
+`<tenantId>:<cardId>:metadata` on read. Allow one additional vault write per card
+with contact details and one read per such card when listing cards.
+
+On first startup the API checks its keys, seals existing names, email and billing
+details, clears the old fields and validates the database constraint before listening.
+It discards metadata on deleted cards and omits fields that match the card-data
+checks. A short numeric postal code may be legitimate. The original CVV is
+unavailable for comparison during migration.
+
+Allow time for a vault write and a database transaction per active card. If startup
+stops, committed rows stay migrated. For an external vault, reconcile any uncertain
+write using the tenant and card IDs from the error and the associated data above.
+Restart with this version to resume. Keep the old pods stopped. Apply your retention
+policy to earlier database logs and backups separately.
 
 ### Before the first deploy over a vault that already stores cards
 
@@ -686,6 +711,10 @@ Steps:
    ```text
    {"command":"verify-keys","total":42,"current":0,"previous":42,"unknown":0,"unreadable":0,"unknownKeyIds":[]}
    ```
+
+   Both key commands count each card once. A card that still needs the previous
+   key for either its number or metadata counts as `previous` until both have moved.
+   An unknown key on either reference takes precedence.
 
    `unknown` counts cards whose reference does not parse or names a key the vault does not
    hold. `unreadable` counts cards that did not decrypt. Both must be `0`, and `verify-keys`

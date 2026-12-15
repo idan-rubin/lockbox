@@ -3,7 +3,12 @@ import type * as ConfigModule from './config.js';
 
 const started = vi.hoisted(() => {
   const env: NodeJS.ProcessEnv = {};
-  return { env, warn: vi.fn(), listen: vi.fn(() => Promise.resolve()) };
+  return {
+    env,
+    warn: vi.fn(),
+    migrate: vi.fn(() => Promise.resolve()),
+    listen: vi.fn(() => Promise.resolve()),
+  };
 });
 
 // index.ts starts the server when it is imported. These stand in for what it would start.
@@ -12,7 +17,8 @@ vi.mock('./config.js', async (importOriginal) => {
   return { ...actual, loadConfig: () => actual.loadConfig(started.env) };
 });
 vi.mock('./backends.js', () => ({
-  createBackends: () => Promise.resolve({ dispose: () => Promise.resolve() }),
+  createBackends: () =>
+    Promise.resolve({ migrateCardMetadata: started.migrate, dispose: () => Promise.resolve() }),
   seedApiKeys: () => Promise.resolve(),
 }));
 vi.mock('./app.js', () => ({
@@ -53,6 +59,7 @@ describe('the server entry point', () => {
     };
     await import('./index.js');
     await vi.waitFor(() => expect(started.listen).toHaveBeenCalledTimes(1));
+    expect(started.migrate).toHaveBeenCalledBefore(started.listen);
     expect(started.warn.mock.calls).toEqual([
       [
         'LOCKBOX_TRANSIT_AUTH=token uses a long-lived Vault token; ' +

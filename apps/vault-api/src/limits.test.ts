@@ -130,15 +130,15 @@ describe('card capacity across a tenant', () => {
     for (const res of answers.filter((res) => res.statusCode === 400)) {
       expect(res.json()).toEqual(CARD_LIMIT);
     }
-    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(2);
     expect(await store.listCardVaultRefs(null, 10)).toHaveLength(1);
     expect((await tokenize(app, {}, await sessionHeaders(app, 'carol'))).json()).toEqual(
       CARD_LIMIT,
     );
-    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
-  it('releases capacity on a failed wrap and removes both secrets after a failed insert', async () => {
+  it('releases capacity on a failed wrap and removes all three secrets after a failed insert', async () => {
     const cvv = new InMemoryCvvStore();
     const { app, store, vault } = await buildTestApp(undefined, undefined, {
       env: { ...oneCard.env, LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '1' },
@@ -150,7 +150,7 @@ describe('card capacity across a tenant', () => {
     const clear = vi.spyOn(cvv, 'delete');
     vi.spyOn(store, 'insertCard').mockRejectedValueOnce(new Error('insert failed'));
     expect((await tokenize(app)).statusCode).toBe(500);
-    expect(remove).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledTimes(3);
     expect(clear).toHaveBeenCalledOnce();
     expect(await listCards(app)).toEqual([]);
     expect((await tokenize(app)).statusCode).toBe(200);
@@ -179,7 +179,8 @@ describe('card capacity across a tenant', () => {
     const send = vi
       .spyOn(globalThis, 'fetch')
       .mockRejectedValueOnce(new TypeError('fetch failed', { cause }))
-      .mockResolvedValueOnce(Response.json({ id: 'saved' }));
+      .mockResolvedValueOnce(Response.json({ id: 'saved' }))
+      .mockResolvedValueOnce(Response.json({ id: 'metadata' }));
     try {
       expect((await tokenize(app)).statusCode).toBe(500);
       expect((await tokenize(app, { cvv: undefined })).statusCode).toBe(200);
@@ -223,7 +224,7 @@ describe('card capacity across a tenant', () => {
       const remove = vi.spyOn(vault, 'delete').mockRejectedValueOnce(new Error());
       const log = vi.spyOn(app.log, 'error');
       expect((await tokenize(app)).statusCode).toBe(500);
-      expect(remove).toHaveBeenCalledTimes(2);
+      expect(remove).toHaveBeenCalledTimes(failure === 'insert' ? 3 : 2);
       const [held] = await store.listCardReservations(TENANT_ID);
       expect(log).toHaveBeenCalledWith(
         { tenantId: TENANT_ID, cardId: held?.id },

@@ -34,13 +34,7 @@ function makeCard(overrides: Partial<CardRecord> = {}): CardRecord {
     brand: 'visa',
     expMonth: 12,
     expYear: 2030,
-    cardholderName: 'Jane Doe',
-    email: null,
-    billingLine1: null,
-    billingCity: null,
-    billingState: null,
-    billingZip: '94105',
-    billingCountry: null,
+    metadataRef: null,
     isDefault: false,
     isActive: true,
     createdAt: now,
@@ -55,6 +49,7 @@ describe('PostgresStore', () => {
     try {
       const before = drizzle(client, { schema });
       await client.exec(await readFile('drizzle/0000_init.sql', 'utf8'));
+      await client.exec(await readFile('drizzle/0003_protect_card_metadata.sql', 'utf8'));
       const stale = makeCard({ isActive: false, isDefault: true });
       await before.insert(schema.cards).values(stale);
       await client.exec(await readFile('drizzle/0002_active_card_defaults.sql', 'utf8'));

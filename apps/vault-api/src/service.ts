@@ -21,6 +21,7 @@ import {
 } from './audit/store.js';
 import { generateRevealToken, hashRevealToken } from './auth/reveal-token.js';
 import { detectBrand, formatExpiry, last4, luhnValid, normalizePan, parseExpiry } from './card.js';
+import { metadataInput, readMetadata } from './card-metadata.js';
 import type { Clock } from './clock.js';
 import { cvvKey, type CvvSession, type CvvStore } from './cvv/store.js';
 import { AppError, Errors } from './errors.js';
@@ -231,6 +232,7 @@ export class VaultService {
         vaultRef: session.vaultRef,
         aad: cvvAad(record.tenantId, card.id),
       });
+      const metadata = await readMetadata(this.deps.vault, card);
       const claimed = await this.deps.store.consumeMandate(record.tenantId, record.mandateId, now);
       if (!claimed) {
         throw Errors.mandateAlreadyUsed();
@@ -239,12 +241,12 @@ export class VaultService {
         card_number: pan.value,
         card_exp: formatExpiry(card.expMonth, card.expYear),
         card_cvv: cvv.value,
-        card_holder: card.cardholderName ?? '',
-        email: card.email,
-        zip_code: card.billingZip,
-        billing_address: card.billingLine1,
-        city: card.billingCity,
-        state: card.billingState,
+        card_holder: metadata.card_holder,
+        email: metadata.email ?? null,
+        zip_code: metadata.billing?.zip_code ?? null,
+        billing_address: metadata.billing?.line1 ?? null,
+        city: metadata.billing?.city ?? null,
+        state: metadata.billing?.state ?? null,
       };
       cvvRef = session.vaultRef;
     } catch (err) {
@@ -431,6 +433,7 @@ export class VaultService {
 
     const slot = { id: randomUUID(), tenantId, userId };
     const { id: cardId } = slot;
+    const metadata = metadataInput(tenantId, cardId, body);
     const { store } = this.deps;
     if (!(await this.reserveCard(slot))) {
       throw Errors.validation('Card limit reached');
@@ -439,6 +442,7 @@ export class VaultService {
     const brand = detectBrand(pan);
     const digits = last4(pan);
     let vaultRef: string | undefined;
+    let metadataRef: string | null = null;
     let cvv: CvvSession | undefined;
     try {
       const saved = await this.storeSecret(cardId, {
@@ -449,6 +453,7 @@ export class VaultService {
       });
       vaultRef = saved.vaultRef;
       if (body.cvv) cvv = await this.storeCvv(tenantId, cardId, body.cvv, now);
+      if (metadata) metadataRef = (await this.storeSecret(cardId, metadata)).vaultRef;
       await store.insertCard({
         ...slot,
         vaultRef,
@@ -456,19 +461,13 @@ export class VaultService {
         brand,
         expMonth,
         expYear,
-        cardholderName: body.card_holder || null,
-        email: body.email ?? null,
-        billingLine1: body.billing?.line1 ?? null,
-        billingCity: body.billing?.city ?? null,
-        billingState: body.billing?.state ?? null,
-        billingZip: body.billing?.zip_code ?? null,
-        billingCountry: body.billing?.country ?? null,
+        metadataRef,
         isActive: true,
         createdAt: now,
         updatedAt: now,
       });
     } catch (err) {
-      if (!(await this.recoverCardSave(slot, err, vaultRef, cvv))) throw err;
+      if (!(await this.recoverCardSave(slot, err, vaultRef, cvv, metadataRef))) throw err;
     }
 
     await this.note('card_saved', { tenantId, userId, cardId }, ctx);
@@ -512,8 +511,9 @@ export class VaultService {
     failure: unknown,
     vaultRef?: string,
     cvv?: CvvSession,
+    metadataRef: string | null = null,
   ): Promise<boolean> {
-    const { store, vault, logger } = this.deps;
+    const { store, logger } = this.deps;
     const { tenantId, userId, id: cardId } = slot;
     try {
       if (vaultRef !== undefined) {
@@ -521,7 +521,7 @@ export class VaultService {
           return (await store.getCard(tenantId, userId, cardId)) !== null;
         }
         const cvvRemoved = !cvv || (await this.deleteCvv(tenantId, cardId, cvv.vaultRef));
-        await vault.delete({ tenantId, vaultRef });
+        await this.deleteCardSecrets(tenantId, vaultRef, metadataRef);
         if (!cvvRemoved) throw new CvvCleanupFailed();
       }
       if (failure instanceof UnconfirmedVaultWrite || failure instanceof CvvCleanupFailed) {
@@ -532,6 +532,15 @@ export class VaultService {
       logger?.error({ tenantId, cardId }, 'card_cleanup_failed');
     }
     return false;
+  }
+
+  private async deleteCardSecrets(tenantId: string, vaultRef: string, metadataRef: string | null) {
+    const { vault } = this.deps;
+    const removals = [vault.delete({ tenantId, vaultRef })];
+    if (metadataRef !== null) removals.push(vault.delete({ tenantId, vaultRef: metadataRef }));
+    const results = await Promise.allSettled(removals);
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   async submitCvv(
@@ -550,13 +559,19 @@ export class VaultService {
     return { cvvAvailableUntil: expiresAt.toISOString() };
   }
 
-  async listPaymentMethods(tenantId: string, userId: string): Promise<PaymentMethod[]> {
+  async listPaymentMethods(
+    tenantId: string,
+    userId: string,
+    ctx: RequestContext = {},
+  ): Promise<PaymentMethod[]> {
     const cards = await this.deps.store.listActiveCards(tenantId, userId);
     const now = this.deps.clock();
     const result: PaymentMethod[] = [];
+    if (cards.length) await this.note('cards_listed', { tenantId, userId }, ctx);
     for (const card of cards) {
       const session = await this.deps.cvv.get(cvvKey(tenantId, card.id), now);
-      result.push(toPaymentMethod(card, session?.expiresAt ?? null));
+      const metadata = await readMetadata(this.deps.vault, card);
+      result.push(toPaymentMethod(card, metadata.card_holder, session?.expiresAt ?? null));
     }
     return result;
   }
@@ -571,17 +586,13 @@ export class VaultService {
     if (!card) {
       throw Errors.cardNotFound();
     }
-    // Remove the PAN and any transient CVV from the vault, then clear the row's vault reference
-    // and personal data. This is an ordinary delete: with the envelope provider the reference
-    // holds the wrapped key and the ciphertext, and older copies of the row remain in database
-    // logs and backups until those expire.
     const key = cvvKey(tenantId, card.id);
     const session = await this.deps.cvv.get(key, this.deps.clock());
     if (session) {
       await this.deps.vault.delete({ tenantId, vaultRef: session.vaultRef });
     }
     await this.deps.cvv.delete(key);
-    await this.deps.vault.delete({ tenantId, vaultRef: card.vaultRef });
+    await this.deleteCardSecrets(tenantId, card.vaultRef, card.metadataRef);
     await this.deps.store.deactivateCard(tenantId, userId, cardId);
     await this.note('card_deleted', { tenantId, userId, cardId }, ctx);
   }
@@ -646,12 +657,16 @@ function expiryInPast(month: number, year: number, now: Date): boolean {
   return year < nowYear || (year === nowYear && month < nowMonth);
 }
 
-function toPaymentMethod(card: CardRecord, cvvExpiresAt: Date | null): PaymentMethod {
+function toPaymentMethod(
+  card: CardRecord,
+  holder: string,
+  cvvExpiresAt: Date | null,
+): PaymentMethod {
   return {
     id: card.id,
     lastFourDigits: card.last4,
     cardType: card.brand,
-    cardHolderName: card.cardholderName,
+    cardHolderName: holder || null,
     expiryDate: formatExpiry(card.expMonth, card.expYear),
     isDefault: card.isDefault,
     isCvvValid: cvvExpiresAt !== null,
