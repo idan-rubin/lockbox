@@ -106,6 +106,7 @@ const configSchema = z.object({
   LOCKBOX_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
   // Days that audit rows are kept. Never less than a year.
   LOCKBOX_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(365).default(400),
+  LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE: z.coerce.number().int().min(1).default(100),
   LOCKBOX_MAX_CARDS_PER_USER: z.coerce.number().int().min(1).default(20),
   LOCKBOX_MAX_CARDS_PER_TENANT: z.coerce.number().int().min(1).default(10_000),
   // Includes deleted cards until the retention purge removes their rows.

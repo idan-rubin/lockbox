@@ -276,6 +276,7 @@ export async function buildApp(options: BuildAppOptions) {
     audit,
     clock,
     sessionTtlSeconds: config.LOCKBOX_SESSION_TTL_SECONDS,
+    tenantTokenizationAttemptsPerMinute: config.LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE,
   };
 
   await app.register(healthRoutes(vault, store, cvv, clock));

@@ -26,7 +26,7 @@ export function iframeRoutes(deps: RouteDeps): FastifyPluginAsyncZod {
   return (app) => {
     // Authentication is cached by the per-credential limiter.
     const limitTokenizations = app.createRateLimit({
-      max: 100,
+      max: deps.tenantTokenizationAttemptsPerMinute,
       timeWindow: '1 minute',
       keyGenerator: async (req) => `tokenize:${(await browserAuth(req)).tenantId}`,
     });

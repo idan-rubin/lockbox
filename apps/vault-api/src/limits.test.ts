@@ -240,9 +240,26 @@ describe('card capacity across a tenant', () => {
     expect((await tokenize(app)).json()).toEqual(CARD_LIMIT);
   });
 
-  it('shares a tokenization budget across replicas, users and keys, scoped to the tenant', async () => {
+  it('charges rejected card details but excludes requests that fail schema validation', async () => {
+    const { app, vault } = await buildTestApp(undefined, undefined, {
+      env: { LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE: '2' },
+    });
+    const save = vi.spyOn(vault, 'store');
+    expect((await tokenize(app, { card_number: '' })).statusCode).toBe(400);
+    expect((await tokenize(app, { card_number: '4242424242424241' })).statusCode).toBe(400);
+    expect((await tokenize(app, { card_exp: '01/20' })).statusCode).toBe(400);
+    const limited = await tokenize(app);
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('shares a configured tokenization budget across replicas, users and keys, scoped to the tenant', async () => {
     const redis = new RedisMock();
-    const options = { options: { rateLimitRedis: redis } };
+    const options = {
+      env: { LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE: '101' },
+      options: { rateLimitRedis: redis },
+    };
     const first = await buildTestApp(undefined, undefined, options);
     const second = await buildTestApp(undefined, undefined, options);
     try {
@@ -252,6 +269,7 @@ describe('card capacity across a tenant', () => {
           expect((await tokenize(first.app, { cvv: undefined }, headers)).statusCode).toBe(200);
         }
       }
+      expect((await tokenize(second.app)).statusCode).toBe(200);
       const save = vi.spyOn(second.vault, 'store');
       const limited = await tokenize(second.app);
       expect(limited.statusCode).toBe(429);

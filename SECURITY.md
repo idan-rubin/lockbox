@@ -246,9 +246,12 @@ See the [API reference](API.md#authentication) for the headers each route accept
   cap it logs the warning `reveal_volume_alert` with the tenant, the count and the cap. When
   the count cannot be read, the request gets `503` and the vault logs
   `reveal_count_unavailable`. Concurrent reveals can exceed the daily cap.
-- **[code]** Tokenization allows 100 attempts per minute across a tenant's keys and
-  sessions, in addition to the existing address and credential limits. Excess requests
-  receive `429`. A user can hold `LOCKBOX_MAX_CARDS_PER_USER` active cards (default 20).
+- **[code]** `LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE` sets the number of card
+  save attempts per minute across a tenant's keys and sessions (default 100).
+  Authenticated attempts count after request schema validation, including invalid
+  card numbers and expired cards. Address and credential limits apply separately.
+  Excess requests receive `429`.
+- **[code]** A user can hold `LOCKBOX_MAX_CARDS_PER_USER` active cards (default 20).
   A tenant can hold `LOCKBOX_MAX_CARDS_PER_TENANT` active cards (default 10,000).
   Storage limits include active cards and deleted cards until purged. The defaults are
   200 rows per user (`LOCKBOX_MAX_CARD_ROWS_PER_USER`) and 20,000 per tenant

@@ -322,11 +322,16 @@ commands above generate both.
 - The deploy passes these limits on to the vault when the values file sets them, and takes
   them out of `lockbox-secrets` again when it no longer does: `LOCKBOX_REVEAL_DAILY_CAP`
   (default 1000), `LOCKBOX_RETENTION_DAYS` (default 90), `LOCKBOX_AUDIT_RETENTION_DAYS`
-  (default 400, at least 365), `LOCKBOX_MAX_CARDS_PER_USER` (default 20),
+  (default 400, at least 365), `LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE`
+  (default 100), `LOCKBOX_MAX_CARDS_PER_USER` (default 20),
   `LOCKBOX_MAX_CARDS_PER_TENANT` (default 10,000),
   `LOCKBOX_MAX_CARD_ROWS_PER_USER` (default 200) and
   `LOCKBOX_MAX_CARD_ROWS_PER_TENANT` (default 20,000). Each is a whole
   number from 1 up. [SECURITY.md](../../SECURITY.md) says what each one does.
+- Set the tokenization limit for peak attempts per minute, including retries and
+  invalid card details. Each tenant gets the configured allowance independently.
+  The separate 20-per-minute limit on a browser user or the tenant's secret keys
+  still applies.
 - Size both row limits for active cards plus deletions during retention. The startup
   migrations add `card_reservations` and clear default flags on deleted cards.
   Existing cards count immediately and remain readable and deletable above the new
