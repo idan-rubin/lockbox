@@ -149,6 +149,27 @@ describe('deploy.sh production cutovers', { timeout: 60_000 }, () => {
     expect(run.calls).toContain('rollout status deploy/vault-api --timeout=3725s');
   });
 
+  it('keeps the migration deadline until a vault rollout has succeeded', () => {
+    const box = sandbox();
+    box.liveSecret(live);
+    const retry = { ...RUNNING.transit, STUB_METADATA_MIGRATED: '' };
+    const marker = 'annotate deployment/vault-api lockbox/card-metadata-migrated=vault-v1';
+    const failed = box.deploy('prod', { ...retry, STUB_ROLLOUT_FAIL: 'vault-api' });
+    expect(failed.status).toBe(1);
+    expect(failed.calls).not.toContain(marker);
+
+    const success = box.deploy('prod', retry);
+    expect(success.status).toBe(0);
+    expect(success.applied).toContain('failureThreshold: 721');
+    expect(success.calls.indexOf(marker)).toBeGreaterThan(
+      success.calls.indexOf('rollout status deploy/vault-api'),
+    );
+    const ordinary = box.deploy('prod', RUNNING.transit);
+    expect(ordinary.status).toBe(0);
+    expect(ordinary.applied).toContain('failureThreshold: 61');
+    expect(ordinary.calls).not.toContain(marker);
+  });
+
   it('uses the configured startup time for both Kubernetes and the deploy', () => {
     const box = sandbox();
     box.liveSecret(live);

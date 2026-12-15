@@ -5,7 +5,9 @@ import type {
 } from '@lockbox/types';
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryAuditStore } from './audit/store.js';
-import { readMetadata } from './card-metadata.js';
+import { detectBrand, luhnValid } from './card.js';
+import { containsCardData, readMetadata } from './card-metadata.js';
+import { purgeExpired } from './retention.js';
 import {
   buildTestApp,
   createMandate,
@@ -41,10 +43,15 @@ describe('card metadata', () => {
         '4242424242424242',
         '4242 4242-4242 4242',
         'other 5555-5555-5555-4444',
+        '4242424242424242 12/30',
+        'Apt 5 4242 4242 4242 4242',
+        '542424242424242421230',
         '123',
         ' １-２-３ ',
         'CVC: 456',
         'CVV is 123',
+        'CVV123',
+        '4242 4242 4242 4242 12/30',
         'CSC 123',
         '123 CVV',
         'CID: 456',
@@ -67,6 +74,12 @@ describe('card metadata', () => {
     for (const email of [
       'placid2020@example.com',
       '919876543210@example.com',
+      '8613800000004@163.com',
+      '13812345000@163.com',
+      '4242424242424@242.com',
+      '4242424242424.242@example.com',
+      '4242424242424/242@example.com',
+      '8613800000004@example.com',
       '4242424242424241@example.com',
     ]) {
       const details = {
@@ -83,6 +96,23 @@ describe('card metadata', () => {
       if (!card) throw new Error('Missing saved card');
       expect(await readMetadata(vault, card)).toEqual(details);
     }
+    await app.close();
+  });
+
+  it('requires a known prefix for guesses and always recognizes the submitted number', () => {
+    const digits = '8613800000004';
+    expect(luhnValid(digits)).toBe(true);
+    expect(detectBrand(digits)).toBe('unknown');
+    expect(containsCardData(`${digits}@example.com`, 'email')).toBe(false);
+    expect(containsCardData(`5${digits}1230`, 'line1', undefined, digits)).toBe(true);
+  });
+
+  it('keeps the current input limits for new cards', async () => {
+    const { app } = await buildTestApp();
+    expect((await tokenize(app, { card_holder: 'A'.repeat(257) })).statusCode).toBe(400);
+    expect((await tokenize(app, { billing: { line1: '1 Main Street\nUnit 2' } })).statusCode).toBe(
+      400,
+    );
     await app.close();
   });
 
@@ -108,6 +138,7 @@ describe('card metadata', () => {
       tenantId: TENANT_ID,
       vaultRef: card.metadataRef,
       aad: metadataAad(TENANT_ID, id),
+      signal: expect.any(AbortSignal) as AbortSignal,
     });
     expect(audit.events).toContainEqual(
       expect.objectContaining({ event: 'cards_listed', userId: USER_ID }),
@@ -196,6 +227,83 @@ describe('card metadata', () => {
     });
     expect(deletion.statusCode).toBeLessThan(300);
     await app.close();
+  });
+
+  it('shares one five-second deadline across the card list and keeps completed names in order', async () => {
+    const { app, vault, service, store } = await buildTestApp();
+    for (let i = 0; i < 20; i++) {
+      expect((await tokenize(app, { card_holder: `Holder ${i}`, cvv: undefined })).statusCode).toBe(
+        200,
+      );
+    }
+    const cards = await store.listActiveCards(TENANT_ID, USER_ID);
+    const open = vault.reveal.bind(vault);
+    const reads = vi.spyOn(vault, 'reveal').mockImplementation((input) => {
+      if (input.vaultRef === cards[1]?.metadataRef) return open(input);
+      return new Promise((_resolve, reject) =>
+        input.signal?.addEventListener('abort', () => reject(new Error('deadline'))),
+      );
+    });
+    vi.useFakeTimers();
+    try {
+      const list = service.listPaymentMethods(TENANT_ID, USER_ID);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toHaveBeenCalledTimes(20);
+      await vi.advanceTimersByTimeAsync(4999);
+      const result = await list;
+      expect(result.map((item) => item.id)).toEqual(cards.map((card) => card.id));
+      expect(result[1]?.cardHolderName).toBe('Holder 1');
+      expect(result.filter((item) => item.cardHolderName === null)).toHaveLength(19);
+      expect(reads.mock.calls.every(([input]) => input.signal?.aborted)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
+  it('deactivates before remote metadata cleanup and retries failed deletes in the purge', async () => {
+    const { app, store, service, vault, audit, clock } = await buildTestApp(undefined, undefined, {
+      env: {
+        LOCKBOX_VAULT_PROVIDER: 'provider-backed',
+        LOCKBOX_VAULT_URL: 'https://vault.example',
+        LOCKBOX_VAULT_TOKEN: 'test',
+      },
+    });
+    const send = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'pan-ref' }))
+      .mockResolvedValueOnce(Response.json({ id: 'metadata-ref' }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    try {
+      const {
+        paymentMethod: { id },
+      } = (await tokenize(app, { cvv: undefined })).json<TokenizeResponse>();
+      const error = vi.spyOn(app.log, 'error');
+      await service.deleteCard(TENANT_ID, USER_ID, id);
+      expect(await service.listPaymentMethods(TENANT_ID, USER_ID)).toEqual([]);
+      expect(await store.pendingMetadataDeletes(null, 10)).toEqual([
+        { id, tenantId: TENANT_ID, metadataRef: 'metadata-ref' },
+      ]);
+      expect(error).toHaveBeenCalledWith(
+        { tenantId: TENANT_ID, cardId: id },
+        'card_metadata_cleanup_pending',
+      );
+      await purgeExpired({ store, vault, audit }, clock.now(), {
+        retentionDays: 90,
+        auditRetentionDays: 400,
+      });
+      expect(send.mock.calls.slice(2).map(([url]) => url)).toEqual([
+        'https://vault.example/v1/secrets/pan-ref',
+        'https://vault.example/v1/secrets/metadata-ref',
+        'https://vault.example/v1/secrets/metadata-ref',
+      ]);
+      expect(await store.pendingMetadataDeletes(null, 10)).toEqual([]);
+    } finally {
+      send.mockRestore();
+      await app.close();
+    }
   });
 
   it('keeps the name available if the card number cannot be removed', async () => {

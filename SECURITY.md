@@ -200,9 +200,12 @@ See the [API reference](API.md#authentication) for the headers each route accept
 
 ## Data retention & purge (PCI-DSS Req 3)
 
-- **[code]** Deleting a card removes the CVV from the cache and deletes the CVV, card
-  number and metadata from the provider. The vault clears both durable references,
-  the last four digits and expiry. The row keeps its ids and card brand until the purge.
+- **[code]** Deletion removes the CVV and card number first. The vault then deactivates
+  the card, clearing its default status, number reference, last four digits and expiry.
+  With envelope storage this step clears the encrypted metadata too. With an external
+  vault, the inactive row keeps the opaque metadata reference until deletion succeeds.
+  A failed cleanup logs `card_metadata_cleanup_pending`. The scheduled and manual purge
+  retry these deletes, and retention skips rows with pending cleanup.
 - **[code]** Every vault replica runs a purge one minute after it starts and then every 24
   hours. It deletes reveal tokens that expired more than `LOCKBOX_RETENTION_DAYS` ago
   (default 90), mandates older than that which no reveal token names, deleted cards last

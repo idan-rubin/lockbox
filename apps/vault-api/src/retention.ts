@@ -1,6 +1,8 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { type AuditStore, recordBestEffort } from './audit/store.js';
 import { describeError } from './logging.js';
+import { retryMetadataDeletes } from './metadata-cleanup.js';
+import type { VaultProvider } from './vault/provider.js';
 import type { Store } from './store/types.js';
 
 const DAY_MS = 86_400_000;
@@ -10,6 +12,7 @@ const BATCH_SIZE = 1000;
 
 export interface RetentionDeps {
   store: Store;
+  vault?: VaultProvider;
   audit: AuditStore;
   logger?: FastifyBaseLogger;
   /** Rows deleted by one statement. */
@@ -73,6 +76,7 @@ export async function purgeExpired(
     await drain('mandates', (limit) => store.purgeMandates(cutoff, limit));
     await drain('cards', (limit) => store.purgeInactiveCards(cutoff, limit));
     await drain('audit', (limit) => audit.purgeBefore(auditCutoff, limit));
+    if (deps.vault?.storesExternally) await retryMetadataDeletes(store, deps.vault, logger);
   } catch (err) {
     // What was deleted before the failure stays deleted, so it is put on record too.
     await recordBestEffort(audit, row('failure'));

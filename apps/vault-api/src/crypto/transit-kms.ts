@@ -65,8 +65,8 @@ export class TransitKms implements Kms {
     return Buffer.from(body.data.ciphertext, 'utf8');
   }
 
-  async unwrap(wrapped: Buffer): Promise<Buffer> {
-    const res = await this.call('decrypt', { ciphertext: wrapped.toString('utf8') });
+  async unwrap(wrapped: Buffer, signal?: AbortSignal): Promise<Buffer> {
+    const res = await this.call('decrypt', { ciphertext: wrapped.toString('utf8') }, signal);
     if (!res.ok) throw new TransitError(`transit decrypt failed (${res.status})`);
     const body = decryptSchema.parse(await res.json());
     return Buffer.from(body.data.plaintext, 'base64');
@@ -75,29 +75,31 @@ export class TransitKms implements Kms {
   private async call(
     operation: 'encrypt' | 'decrypt',
     payload: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const { auth } = this.options;
-    if (auth.kind === 'token') return this.post(operation, payload, auth.token);
+    if (auth.kind === 'token') return this.post(operation, payload, auth.token, signal);
     const cached = this.cachedToken();
-    const res = await this.post(operation, payload, cached ?? (await this.signIn(auth)));
+    const res = await this.post(operation, payload, cached ?? (await this.signIn(auth)), signal);
     if (res.status !== 403 || cached === null) return res;
     // The key service no longer accepts the cached token: sign in again, unless another call
     // has done so since, and try once more.
     if (this.signedIn?.token === cached) this.signedIn = null;
-    return this.post(operation, payload, this.cachedToken() ?? (await this.signIn(auth)));
+    return this.post(operation, payload, this.cachedToken() ?? (await this.signIn(auth)), signal);
   }
 
   private post(
     operation: 'encrypt' | 'decrypt',
     payload: Record<string, string>,
     token: string,
+    signal?: AbortSignal,
   ): Promise<Response> {
     return fetch(`${this.options.addr}/v1/transit/${operation}/${this.options.keyName}`, {
       method: 'POST',
       headers: { 'x-vault-token': token, 'content-type': 'application/json' },
       body: JSON.stringify(payload),
       redirect: 'error',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
     });
   }
 

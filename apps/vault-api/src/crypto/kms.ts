@@ -10,7 +10,7 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:
 export interface Kms {
   readonly keyId: string;
   wrap(plaintext: Buffer): Promise<Buffer>;
-  unwrap(wrapped: Buffer): Promise<Buffer>;
+  unwrap(wrapped: Buffer, signal?: AbortSignal): Promise<Buffer>;
 }
 
 const KEK_SALT = Buffer.from('lockbox.kms.kek.v1');

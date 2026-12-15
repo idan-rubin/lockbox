@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, sql } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
-import { containsCardData, metadataInput } from '../card-metadata.js';
+import { containsCardData, storedMetadataInput } from '../card-metadata.js';
 import { databaseErrorCode } from '../errors.js';
 import type { VaultProvider } from '../vault/provider.js';
 import type { Database } from './client.js';
@@ -20,7 +20,7 @@ function legacyMetadata(row: Card, omitted: string[]) {
     return undefined;
   }
 
-  return metadataInput(row.tenantId, row.id, {
+  return storedMetadataInput(row.tenantId, row.id, {
     card_holder: legacyText('card_holder', row.cardholderName) ?? '',
     email: legacyText('email', row.email),
     billing: {
@@ -45,7 +45,12 @@ async function migrateCard(db: Database, vault: VaultProvider, logger: Logger, c
       const [row] = await tx.select().from(cards).where(and(match, hasPlaintext)).for('update');
       if (!row) return;
       const input = legacyMetadata(row, omitted);
-      if (input) metadataRef = (await vault.store(input)).vaultRef;
+      if (input) {
+        if (vault.storesExternally) {
+          logger.info({ tenantId, cardId }, 'card_metadata_write_started');
+        }
+        metadataRef = (await vault.store({ ...input, idempotencyKey: cardId })).vaultRef;
+      }
       const [saved] = await tx
         .update(cards)
         .set({
@@ -90,6 +95,9 @@ async function migrateCard(db: Database, vault: VaultProvider, logger: Logger, c
       cause,
     });
   }
+  if (metadataRef && vault.storesExternally) {
+    logger.info({ tenantId, cardId }, 'card_metadata_write_committed');
+  }
   for (const field of omitted) {
     logger.warn({ tenantId, cardId, field }, 'card_metadata_field_omitted');
   }
@@ -100,6 +108,7 @@ export async function migrateCardMetadata(
   db: Database,
   vault: VaultProvider,
   logger: Logger,
+  signal?: AbortSignal,
 ): Promise<void> {
   const pending = await db.select({ exists: sql<number>`1` }).from(sql`pg_constraint`).where(sql`
     conrelid = 'cards'::regclass
@@ -110,6 +119,7 @@ export async function migrateCardMetadata(
   let after: string | undefined;
   let migrated = 0;
   for (;;) {
+    if (signal?.aborted) return;
     const page: CardIdentity[] = await db
       .select({ id: cards.id, tenantId: cards.tenantId })
       .from(cards)
@@ -118,6 +128,7 @@ export async function migrateCardMetadata(
       .limit(100);
     if (!page.length) break;
     for (let i = 0; i < page.length; i += MIGRATION_CONCURRENCY) {
+      if (signal?.aborted) return;
       const batch = page.slice(i, i + MIGRATION_CONCURRENCY);
       const results = await Promise.allSettled(
         batch.map((card) => migrateCard(db, vault, logger, card)),

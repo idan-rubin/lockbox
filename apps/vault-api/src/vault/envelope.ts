@@ -141,11 +141,11 @@ export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
     };
   }
 
-  private async unwrapDek(bundle: Bundle): Promise<Buffer> {
+  private async unwrapDek(bundle: Bundle, signal?: AbortSignal): Promise<Buffer> {
     if (bundle.v !== VERSION) throw new Error(`Unsupported vault bundle version ${bundle.v}`);
     const kms = [this.kms, ...this.previous].find((candidate) => candidate.keyId === bundle.k);
     if (!kms) throw new Error('Vault bundle was wrapped by a different key');
-    const dek = await kms.unwrap(Buffer.from(bundle.w, 'base64'));
+    const dek = await kms.unwrap(Buffer.from(bundle.w, 'base64'), signal);
     // AES-256 needs a 32-byte key; fail clearly instead of an opaque OpenSSL error.
     if (dek.length !== 32) throw new Error('Unwrapped DEK has an unexpected length');
     return dek;
@@ -155,7 +155,7 @@ export class EnvelopeVaultProvider implements VaultProvider, RewrappableVault {
     if (!input.aad) throw new Error('AAD is required for envelope decryption');
     const bundle = deserialize(input.vaultRef);
     const { iv, tag } = nonceAndTag(bundle);
-    const dek = await this.unwrapDek(bundle);
+    const dek = await this.unwrapDek(bundle, input.signal);
     const decipher = createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: TAG_LEN });
     decipher.setAAD(Buffer.from(input.aad, 'utf8'));
     decipher.setAuthTag(tag);

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { readMetadata } from '../card-metadata.js';
 import { LocalKms } from '../crypto/kms.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
+import { ProviderBackedVault } from '../vault/provider-backed.js';
 import { migrateCardMetadata } from './card-metadata.js';
 import type { Database } from './client.js';
 import * as schema from './schema.js';
@@ -75,6 +76,50 @@ it('seals legacy metadata before serving, resumes after failure and refuses plai
     ).rejects.toMatchObject({
       cause: { constraint: 'cards_no_plaintext_metadata' },
     });
+  } finally {
+    await client.close();
+  }
+});
+
+it('preserves older text formats while omitting only fields containing a card number', async () => {
+  const client = new PGlite();
+  try {
+    const db = drizzle(client, { schema }) as unknown as Database;
+    await client.exec(await readFile('drizzle/0000_init.sql', 'utf8'));
+    await client.exec(`
+      insert into cards (tenant_id,user_id,vault_ref,last4,brand,exp_month,exp_year,
+        cardholder_name,email,billing_line1,billing_city,billing_state,billing_country)
+      values (gen_random_uuid(),'older','ref','4242','visa',12,2030,
+        repeat('A',257),'8613800000004@example.com',E'1 Main Street\\nUnit 2',
+        '4242424242424242 12/30','Apt 5 4242 4242 4242 4242','840');
+    `);
+    await client.exec(await readFile('drizzle/0003_protect_card_metadata.sql', 'utf8'));
+    const vault = new EnvelopeVaultProvider(new LocalKms('current', 'test-key'));
+    const log = migrationLog();
+    await migrateCardMetadata(db, vault, log);
+    await migrateCardMetadata(db, vault, log);
+    const [row] = await db.select().from(schema.cards);
+    if (!row) throw new Error('Missing migrated card');
+    expect(row).toMatchObject({
+      cardholderName: null,
+      email: null,
+      billingLine1: null,
+      billingCity: null,
+      billingState: null,
+    });
+    expect(await readMetadata(vault, row)).toEqual({
+      card_holder: 'A'.repeat(257),
+      email: '8613800000004@example.com',
+      billing: { line1: '1 Main Street\nUnit 2', country: '840' },
+    });
+    expect(log.warn).toHaveBeenCalledTimes(2);
+    for (const field of ['city', 'state']) {
+      expect(log.warn).toHaveBeenCalledWith(
+        { tenantId: row.tenantId, cardId: row.id, field },
+        'card_metadata_field_omitted',
+      );
+    }
+    expect(log.error).not.toHaveBeenCalled();
   } finally {
     await client.close();
   }
@@ -152,6 +197,42 @@ it('retains a committed vault object if the database reply is lost', async () =>
     if (!stored) throw new Error('Missing migrated card');
     expect((await readMetadata(vault, stored)).card_holder).toBe('Ada');
   } finally {
+    await client.close();
+  }
+});
+
+it('reuses the external object when a restart follows an interrupted write', async () => {
+  const { client, db, row, log } = await existingCard();
+  const vault = new ProviderBackedVault({ baseUrl: 'https://vault.example', token: 'test' });
+  const writes = new Map<string, string>();
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+    const key = new Headers(init?.headers).get('idempotency-key');
+    if (!key) throw new Error('No idempotency key');
+    if (!writes.has(key)) {
+      writes.set(key, 'original-ref');
+      return Promise.reject(new Error('lost reply'));
+    }
+    return Promise.resolve(Response.json({ id: writes.get(key) }));
+  });
+  try {
+    await expect(migrateCardMetadata(db, vault, log)).rejects.toThrow('migration failed');
+    expect(log.info).toHaveBeenCalledWith(
+      { tenantId: row.tenantId, cardId: row.id },
+      'card_metadata_write_started',
+    );
+    await migrateCardMetadata(db, vault, log);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(writes.size).toBe(1);
+    expect(await db.select().from(schema.cards)).toMatchObject([
+      { metadataRef: 'original-ref', cardholderName: null },
+    ]);
+    expect(log.info).toHaveBeenCalledWith(
+      { tenantId: row.tenantId, cardId: row.id },
+      'card_metadata_write_committed',
+    );
+    expect(JSON.stringify(log.info.mock.calls)).not.toContain(row.email);
+  } finally {
+    send.mockRestore();
     await client.close();
   }
 });

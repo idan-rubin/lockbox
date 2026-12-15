@@ -560,10 +560,21 @@ blocks writes to the former plaintext columns. An older binary cannot save cards
 If you use an external vault, confirm it accepts the `metadata` classification,
 encrypts the JSON value and enforces the associated data
 `<tenantId>:<cardId>:metadata` on read. Allow one additional vault write per card
-with contact details and one read per such card when listing cards.
+with contact details and one read per such card when listing cards. Name reads
+share a five-second deadline and run at most 20 at a time per request.
+
+For migrations the external vault must honor the `Idempotency-Key` header
+across retries. Lockbox sends the card UUID. The same key must return the same
+live reference after a lost reply or a killed process. A confirmed delete must
+allow the key to create a new live record. Verify this behavior before upgrading.
+The API logs `card_metadata_write_started` and `card_metadata_write_committed`
+with the tenant and card IDs. If a start has no matching commit, check the stored
+reference and the provider before removing any object.
 
 On first startup the API checks its keys, seals existing names, email and billing
 details, clears the old fields and validates the database constraint before listening.
+Active cards keep older names and addresses even if they exceed current length
+limits or contain line breaks. New submissions still follow the current rules.
 The upgrade clears metadata on deleted cards. For active cards it omits fields
 that match the [card data checks](../../API.md#hosted-fields-and-card-management).
 The original CVV is unavailable for comparison. Each omission logs
@@ -572,8 +583,10 @@ Field values stay out of the logs.
 
 The API processes up to four cards at once per replica, with one transaction per
 card. Each page logs its cumulative count as `card_metadata_migration_progress`.
-The deploy allows 3,600 seconds for a new metadata format and 300 seconds for
-ordinary restarts. Set `LOCKBOX_VAULT_STARTUP_SECONDS` in the deploy values file
+On shutdown, the API finishes the current batch before exiting. The deploy allows
+3,600 seconds until a successful vault rollout records `lockbox/card-metadata-migrated`
+on the Deployment. An interrupted upgrade keeps this allowance on retry. Subsequent
+rollouts use 300 seconds. Set `LOCKBOX_VAULT_STARTUP_SECONDS` in the deploy values file
 to adjust this for your card count and vault latency. The deploy sets the startup
 probe, progress deadline and rollout timeout together.
 

@@ -22,7 +22,11 @@ export interface Backends {
   audit: AuditStore;
   revocations: SessionRevocationStore;
   redis?: Redis;
-  migrateCardMetadata?: (vault: VaultProvider, logger: FastifyBaseLogger) => Promise<void>;
+  migrateCardMetadata?: (
+    vault: VaultProvider,
+    logger: FastifyBaseLogger,
+    signal: AbortSignal,
+  ) => Promise<void>;
   dispose: () => Promise<void>;
 }
 
@@ -57,12 +61,12 @@ export async function createBackends(
       migrate(db, { migrationsFolder: config.LOCKBOX_MIGRATIONS_DIR }),
     );
     const url = config.DATABASE_URL;
-    migrateCardMetadata = async (vault, logger) => {
+    migrateCardMetadata = async (vault, logger, signal) => {
       const { migrateCardMetadata: migrateRows, MIGRATION_CONCURRENCY } =
         await import('./db/card-metadata.js');
       await withMigrationConnection(
         url,
-        (db) => migrateRows(db, vault, logger),
+        (db) => migrateRows(db, vault, logger, signal),
         MIGRATION_CONCURRENCY,
       );
     };

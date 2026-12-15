@@ -241,8 +241,8 @@ async function rewrapKeys({ store, vault, out, err }: KeyDeps): Promise<number> 
 }
 
 /** Runs the retention purge once, the same one the server runs every day. */
-async function purge({ store, audit, now, retention, out }: AdminDeps): Promise<number> {
-  const counts = await purgeExpired({ store, audit }, now(), retention);
+async function purge({ store, audit, vault, now, retention, out }: AdminDeps): Promise<number> {
+  const counts = await purgeExpired({ store, audit, vault }, now(), retention);
   out(JSON.stringify({ command: 'purge', ...counts }));
   return 0;
 }

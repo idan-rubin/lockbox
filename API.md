@@ -49,9 +49,10 @@ Discard the token in the client as well.
 The response is an array, empty when the customer has no saved cards. Each entry
 includes `id`, `lastFourDigits`, `cardType`, `expiryDate` (`MM/YY`), `isDefault`
 and `isCvvValid`. The fields `cardHolderName` and `cvvAvailableUntil` can be
-absent or null. When a card's metadata cannot be read, its name is null. The card
-remains available for deletion. A reveal still requires readable metadata when
-the card has a metadata reference. Use `id` as the mandate's `card_id` to select
+absent or null. Card names load in parallel with a shared five-second deadline.
+A failed or timed-out read leaves that name null. The card remains available for
+deletion. A reveal still requires readable metadata when the card has a metadata
+reference. Use `id` as the mandate's `card_id` to select
 a specific card.
 
 ### Create a mandate
@@ -115,10 +116,14 @@ the CVV endpoint accepts a three- or four-digit string and returns its expiry
 time. It rejects requests that include a tenant key.
 
 Keep card numbers and security codes in their designated fields. Tokenization
-returns `400 validation_error` for copies of the submitted card number or CVV
-in the name, email or billing fields. It also rejects 13–19 digit numbers that
-pass the Luhn check and common security-code labels such as `CVV is 123`,
-`CSC 123` and `123 CVV`. These checks cannot identify every way to write a code.
+returns `400 validation_error` for a field containing the submitted card number,
+including when formatted with spaces or dashes and surrounded by other digits.
+Other 13–19 digit candidates must have a recognized card prefix and pass Luhn
+to be flagged. The check keeps digit groups on either side of `@`, `.` or `/`
+separate.
+
+The API also rejects copies of the submitted CVV and common security-code labels
+such as `CVV123`, `CVV is 123`, `CSC 123` and `123 CVV`.
 A three- or four-digit field is allowed for postal codes and a three-digit field
 for numeric country codes, provided the value differs from the submitted CVV.
 

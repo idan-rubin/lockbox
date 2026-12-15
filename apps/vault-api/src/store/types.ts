@@ -79,6 +79,8 @@ export interface CardRecord {
   updatedAt: Date;
 }
 
+export type PendingMetadataDelete = Pick<CardRecord, 'tenantId' | 'id'> & { metadataRef: string };
+
 export type CardReservation = Pick<CardRecord, 'id' | 'tenantId' | 'userId'>;
 
 export type CardReservationInfo = Pick<CardRecord, 'id' | 'createdAt'>;
@@ -205,11 +207,17 @@ export interface Store {
   getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null>;
   setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
   /**
-   * Mark the card inactive and clear both vault references, the last four digits and the
-   * expiry. The row stays until the retention purge. Copies in database logs and backups
-   * are left to their own retention policy.
+   * Remove the card from use. Keep only a pending external metadata reference until
+   * the provider confirms deletion.
    */
-  deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
+  deactivateCard(
+    tenantId: string,
+    userId: string,
+    cardId: string,
+    pendingMetadataRef?: string | null,
+  ): Promise<boolean>;
+  pendingMetadataDeletes(afterId: string | null, limit: number): Promise<PendingMetadataDelete[]>;
+  completeMetadataDelete(pending: PendingMetadataDelete): Promise<void>;
   /** Key maintenance only: every tenant's cards that still hold a vault reference, by id. */
   listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]>;
   /** Swap a card's vault reference, only while it still holds `from`. */

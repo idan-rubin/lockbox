@@ -133,6 +133,23 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     });
   });
 
+  it('keeps a pending remote delete through retention until the exact reference is cleared', async () => {
+    const { store } = await make();
+    const card = cardRecord({ tenantId: TENANT, metadataRef: 'external-ref' });
+    await insertTestCard(store, card);
+    await store.deactivateCard(TENANT, card.userId, card.id, 'external-ref');
+    const pending = { tenantId: TENANT, id: card.id, metadataRef: 'external-ref' };
+    expect(await store.listActiveCards(TENANT, card.userId)).toEqual([]);
+    await store.completeMetadataDelete({ ...pending, tenantId: randomUUID() });
+    await store.completeMetadataDelete({ ...pending, metadataRef: 'stale-ref' });
+    const future = new Date(Date.now() + 86_400_000);
+    expect(await store.purgeInactiveCards(future, 10)).toBe(0);
+    expect(await store.pendingMetadataDeletes(null, 10)).toEqual([pending]);
+    await store.completeMetadataDelete(pending);
+    expect(await store.pendingMetadataDeletes(null, 10)).toEqual([]);
+    expect(await store.purgeInactiveCards(future, 10)).toBe(1);
+  });
+
   it('purges reveal tokens that expired before the cutoff, the oldest first', async () => {
     const { store } = await make();
     const expired = [-3, -1, -2].map((days) => revealToken({ expiresAt: daysAfterCutoff(days) }));

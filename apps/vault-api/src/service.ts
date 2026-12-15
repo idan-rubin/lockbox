@@ -21,7 +21,8 @@ import {
 } from './audit/store.js';
 import { generateRevealToken, hashRevealToken } from './auth/reveal-token.js';
 import { detectBrand, formatExpiry, last4, luhnValid, normalizePan, parseExpiry } from './card.js';
-import { metadataInput, readMetadata } from './card-metadata.js';
+import { metadataInput, readCardholderNames, readMetadata } from './card-metadata.js';
+import { deleteMetadata } from './metadata-cleanup.js';
 import type { Clock } from './clock.js';
 import { cvvKey, type CvvSession, type CvvStore } from './cvv/store.js';
 import { AppError, Errors } from './errors.js';
@@ -566,17 +567,19 @@ export class VaultService {
   ): Promise<PaymentMethod[]> {
     const cards = await this.deps.store.listActiveCards(tenantId, userId);
     const now = this.deps.clock();
-    const result: PaymentMethod[] = [];
-    if (cards.length) await this.note('cards_listed', { tenantId, userId }, ctx);
-    for (const card of cards) {
-      const session = await this.deps.cvv.get(cvvKey(tenantId, card.id), now);
-      const metadata = await readMetadata(this.deps.vault, card).catch(() => {
+    if (!cards.length) return [];
+    await this.note('cards_listed', { tenantId, userId }, ctx);
+    const [names, sessions] = await Promise.all([
+      readCardholderNames(this.deps.vault, cards),
+      Promise.all(cards.map((card) => this.deps.cvv.get(cvvKey(tenantId, card.id), now))),
+    ]);
+    return cards.map((card, index) => {
+      const name = names.get(card.id);
+      if (name === undefined) {
         this.deps.logger?.warn({ tenantId, cardId: card.id }, 'card_metadata_unavailable');
-        return null;
-      });
-      result.push(toPaymentMethod(card, metadata?.card_holder || null, session?.expiresAt ?? null));
-    }
-    return result;
+      }
+      return toPaymentMethod(card, name || null, sessions[index]?.expiresAt ?? null);
+    });
   }
 
   async deleteCard(
@@ -595,11 +598,18 @@ export class VaultService {
       await this.deps.vault.delete({ tenantId, vaultRef: session.vaultRef });
     }
     await this.deps.cvv.delete(key);
-    await this.deps.vault.delete({ tenantId, vaultRef: card.vaultRef });
+    const { vault, store, logger } = this.deps;
+    await vault.delete({ tenantId, vaultRef: card.vaultRef });
+    const pending = vault.storesExternally ? card.metadataRef : null;
+    await store.deactivateCard(tenantId, userId, cardId, pending);
     if (card.metadataRef !== null) {
-      await this.deps.vault.delete({ tenantId, vaultRef: card.metadataRef });
+      await deleteMetadata(
+        store,
+        vault,
+        { tenantId, id: cardId, metadataRef: card.metadataRef },
+        logger,
+      );
     }
-    await this.deps.store.deactivateCard(tenantId, userId, cardId);
     await this.note('card_deleted', { tenantId, userId, cardId }, ctx);
   }
 

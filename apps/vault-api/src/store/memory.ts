@@ -17,6 +17,7 @@ import type {
   CardReservation,
   CardReservationInfo,
   CardVaultRef,
+  PendingMetadataDelete,
   MandateRecord,
   NewApiKey,
   RevealTokenInsertResult,
@@ -275,7 +276,12 @@ export class InMemoryStore implements Store {
     return Promise.resolve(true);
   }
 
-  deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {
+  deactivateCard(
+    tenantId: string,
+    userId: string,
+    cardId: string,
+    pendingMetadataRef: string | null = null,
+  ): Promise<boolean> {
     const card = this.cards.get(cardId);
     if (!card || card.tenantId !== tenantId || card.userId !== userId || !card.isActive) {
       return Promise.resolve(false);
@@ -287,10 +293,29 @@ export class InMemoryStore implements Store {
       last4: '',
       expMonth: 0,
       expYear: 0,
-      metadataRef: null,
+      metadataRef: pendingMetadataRef,
       updatedAt: new Date(),
     } satisfies Partial<CardRecord>);
     return Promise.resolve(true);
+  }
+
+  pendingMetadataDeletes(afterId: string | null, limit: number): Promise<PendingMetadataDelete[]> {
+    const pending = [...this.cards.values()]
+      .filter((card) => !card.isActive && (afterId === null || card.id > afterId))
+      .flatMap(({ id, tenantId, metadataRef }) =>
+        metadataRef === null ? [] : [{ id, tenantId, metadataRef }],
+      )
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, limit);
+    return Promise.resolve(pending);
+  }
+
+  completeMetadataDelete({ id, tenantId, metadataRef }: PendingMetadataDelete): Promise<void> {
+    const card = this.cards.get(id);
+    if (card && !card.isActive && card.tenantId === tenantId && card.metadataRef === metadataRef) {
+      card.metadataRef = null;
+    }
+    return Promise.resolve();
   }
 
   listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]> {
@@ -421,7 +446,11 @@ export class InMemoryStore implements Store {
     ]);
     const doomed = oldestFirst(
       [...this.cards.values()].filter(
-        (c) => !c.isActive && c.updatedAt.getTime() < cutoff.getTime() && !named.has(c.id),
+        (c) =>
+          !c.isActive &&
+          c.metadataRef === null &&
+          c.updatedAt.getTime() < cutoff.getTime() &&
+          !named.has(c.id),
       ),
       (c) => c.updatedAt,
       limit,

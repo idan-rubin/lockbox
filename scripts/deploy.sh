@@ -558,7 +558,7 @@ read_secret() {
 LIVE_SECRET="$(read_secret)"
 read_deployment() {
   "${KUBECTL[@]}" get deploy vault-api -n "$NS" --ignore-not-found \
-    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with .spec.template.metadata.annotations}}sessionFormat={{index . "lockbox/session-format"}}{{"\n"}}cardMetadataFormat={{index . "lockbox/card-metadata-format"}}{{"\n"}}{{end}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
+    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with .metadata.annotations}}metadataMigrated={{index . "lockbox/card-metadata-migrated"}}{{"\n"}}{{end}}{{with .spec.template.metadata.annotations}}sessionFormat={{index . "lockbox/session-format"}}{{"\n"}}cardMetadataFormat={{index . "lockbox/card-metadata-format"}}{{"\n"}}{{end}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
 }
 LIVE_DEPLOY="$(read_deployment)"
 
@@ -781,7 +781,9 @@ if [ -n "$DRAIN_REASON" ]; then require_stopped_vault; fi
 # Give the first startup time to seal older rows. Keep the rollout deadline beyond
 # the startup probe and leave time for scheduling and readiness.
 STARTUP_SECONDS="${LOCKBOX_VAULT_STARTUP_SECONDS:-300}"
-if [ "$(live_env cardMetadataFormat)" != "$CARD_METADATA_FORMAT" ]; then
+if [ "$(live_env metadataMigrated)" != "$CARD_METADATA_FORMAT" ] \
+  || [ "$(live_env cardMetadataFormat)" != "$CARD_METADATA_FORMAT" ] \
+  || [ "${LOCKBOX_DATABASE_MOVED:-}" = true ]; then
   STARTUP_SECONDS="${LOCKBOX_VAULT_STARTUP_SECONDS:-3600}"
 fi
 PROBE_PERIOD=5
@@ -1107,6 +1109,11 @@ log "Waiting for rollout"
     "then kubectl -n $NS logs <pod>" >&2
   exit 1
 }
+# Only ready pods have completed the migration. Keep the completion marker off
+# the pod template so recording it does not start another rollout.
+if [ "$(live_env metadataMigrated)" != "$CARD_METADATA_FORMAT" ]; then
+  "${KUBECTL[@]}" -n "$NS" annotate deployment/vault-api "lockbox/card-metadata-migrated=$CARD_METADATA_FORMAT" --overwrite
+fi
 "${KUBECTL[@]}" -n "$NS" rollout status deploy/hosted-fields --timeout=180s
 
 # --- 4. Stored cards must decrypt after a change of key or database -----------------------
