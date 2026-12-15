@@ -13,8 +13,7 @@ on:
       - 'pnpm-workspace.yaml'
       - 'scripts/smoke-images.sh'
       - 'scripts/publish-images.sh'
-  push:
-    tags: ['v[0-9]*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,13 +47,13 @@ jobs:
           jq -e --arg v "$version" '.version == $v' apps/hosted-fields/package.json
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Require a matching tag and successful main CI for this commit
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.check.outputs.version }}
         shell: bash
         run: |
-          [[ "$GITHUB_REF_NAME" == "v$VERSION" ]] ||
+          [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]] ||
             { echo "Both services must match the release tag."; exit 1; }
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
           result=$(gh api "$runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" \
@@ -147,14 +146,35 @@ jobs:
         run: bash scripts/publish-images.sh --verify
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
     needs: [version, package]
+    environment: container-release
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
       packages: write
     steps:
+      # GitHub creates a missing environment without protection rules.
+      - name: Require independent approval for this container release
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # Approval history is shared across all attempts of a run.
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] ||
+            { echo "Start a new run for the same tag to request fresh approval."; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg actor "$GITHUB_ACTOR" --arg trigger "$GITHUB_TRIGGERING_ACTOR" '
+              any(.[];
+                (.user.login // "" | ascii_downcase) as $reviewer |
+                .state == "approved" and
+                any(.environments[]; .name == "container-release") and
+                $reviewer != "" and $reviewer != ($actor | ascii_downcase) and
+                $reviewer != ($trigger | ascii_downcase)
+              )' ||
+            { echo "Require an independent reviewer to approve container-release for this run."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

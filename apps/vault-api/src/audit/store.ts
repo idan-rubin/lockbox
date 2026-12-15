@@ -21,7 +21,9 @@ export type AuditEvent =
   | 'api_key_issued'
   | 'api_key_rotated'
   | 'api_key_revoked'
-  | 'tenant_status_changed';
+  | 'tenant_status_changed'
+  | 'card_reservations_listed'
+  | 'card_reservation_released';
 
 export interface AuditRecord {
   /** Null when the request could not be tied to a tenant. */

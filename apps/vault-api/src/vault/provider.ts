@@ -22,6 +22,9 @@ export interface DeleteInput {
   vaultRef: string;
 }
 
+/** The provider may have stored a secret without returning a usable reference. */
+export class UnconfirmedVaultWrite extends Error {}
+
 /**
  * Pluggable, provider-agnostic secret store.
  *

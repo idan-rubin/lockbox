@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { InMemoryAuditStore } from '../audit/store.js';
 import { type Kms, LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
-import { cardRecord } from '../store/test-cards.js';
+import { cardRecord, insertTestCard } from '../store/test-cards.js';
 import { insertTestRevealToken } from '../store/test-tokens.js';
 import { panAad } from '../vault/aad.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
@@ -46,7 +46,7 @@ async function addCard(
     value: PAN,
     aad: panAad(TENANT, aadCardId),
   });
-  await store.insertCard(cardRecord({ id, tenantId: TENANT, userId: id, vaultRef }));
+  await insertTestCard(store, cardRecord({ id, tenantId: TENANT, userId: id, vaultRef }));
   return id;
 }
 
@@ -218,7 +218,8 @@ describe('admin verify-keys', () => {
     const store = new InMemoryStore();
     const unknown = await addCard(store, before, { id: idAt(0) });
     const unparsed = idAt(1);
-    await store.insertCard(
+    await insertTestCard(
+      store,
       cardRecord({ id: unparsed, tenantId: TENANT, vaultRef: 'not-a-reference' }),
     );
     const unreadable = await addCard(store, currentOnly, { id: idAt(2), aadCardId: idAt(3) });

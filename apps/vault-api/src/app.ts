@@ -161,7 +161,12 @@ export async function buildApp(options: BuildAppOptions) {
     clock,
     cvvTtlMinutes: config.LOCKBOX_CVV_TTL_MINUTES,
     revealTokenTtlSeconds: config.LOCKBOX_REVEAL_TOKEN_TTL_SECONDS,
-    maxCardsPerUser: config.LOCKBOX_MAX_CARDS_PER_USER,
+    cardLimits: {
+      perUser: config.LOCKBOX_MAX_CARDS_PER_USER,
+      perTenant: config.LOCKBOX_MAX_CARDS_PER_TENANT,
+      rowsPerUser: config.LOCKBOX_MAX_CARD_ROWS_PER_USER,
+      rowsPerTenant: config.LOCKBOX_MAX_CARD_ROWS_PER_TENANT,
+    },
     revealDailyCap: config.LOCKBOX_REVEAL_DAILY_CAP,
     logger: app.log,
   });
@@ -271,6 +276,7 @@ export async function buildApp(options: BuildAppOptions) {
     audit,
     clock,
     sessionTtlSeconds: config.LOCKBOX_SESSION_TTL_SECONDS,
+    tenantTokenizationAttemptsPerMinute: config.LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE,
   };
 
   await app.register(healthRoutes(vault, store, cvv, clock));

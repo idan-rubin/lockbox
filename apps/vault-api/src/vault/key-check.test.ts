@@ -4,7 +4,7 @@ import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { type Kms, LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
-import { cardRecord } from '../store/test-cards.js';
+import { cardRecord, insertTestCard } from '../store/test-cards.js';
 import { panAad } from './aad.js';
 import { EnvelopeVaultProvider } from './envelope.js';
 import { assertCardKeysConfigured } from './key-check.js';
@@ -60,7 +60,7 @@ async function addCard(
     aad: panAad(TENANT, id),
   });
   const stored = change(vaultRef);
-  await store.insertCard(cardRecord({ id, tenantId: TENANT, userId: id, vaultRef: stored }));
+  await insertTestCard(store, cardRecord({ id, tenantId: TENANT, userId: id, vaultRef: stored }));
   return stored;
 }
 

@@ -65,8 +65,9 @@ See the [API reference](API.md#authentication) for the headers each route accept
   reveal token is minted, a reveal succeeds or fails, a tenant reaches its daily reveal cap,
   and a sign-in fails. Each of these is logged as `audit_event` and, with PostgreSQL
   configured, inserted into `reveal_events`. Each change made with `issue-key`, `rotate-key`,
-  `revoke-key` or `set-tenant-status` and each run of the retention purge leaves a row as
-  well. `verify-keys`, `rewrap-keys` and `scripts/seed-tenant.sh` leave none.
+  `revoke-key`, `set-tenant-status` or `release-card-reservation` leaves a row as well.
+  The vault also records each reservation listing and retention purge. `verify-keys`,
+  `rewrap-keys` and `scripts/seed-tenant.sh` leave none.
 - **[code]** A row holds the tenant, the user bound to the credential or token, the actor,
   mandate and card IDs, event, outcome, reason code, client address, request ID and time.
   The actor is `key:<key id>`, `session:<session id>`, `admin-cli` for admin commands or
@@ -79,6 +80,9 @@ See the [API reference](API.md#authentication) for the headers each route accept
   `presented_user_id` on a successful reveal or a reveal cap check. General audit logs omit
   both user ID fields. Request logs use the method and route template, excluding raw URLs
   and headers.
+- **[code]** Hosted fields disables access logs in nginx and on its Traefik route.
+  **[operational]** Check that upstream proxies and log collectors also omit request
+  paths, queries, headers and bodies.
 - **[code]** A failed reveal is stored also when the presented token is unknown, up to the
   limit below. That row has no tenant or user. It keeps the token-hash prefix and client address.
 - **[code]** Every failed sign-in is logged as `auth_failed` with a reason code, the client
@@ -241,10 +245,19 @@ See the [API reference](API.md#authentication) for the headers each route accept
   the error `reveal_cap_reached` and stores an audit row of that name. From 80 percent of the
   cap it logs the warning `reveal_volume_alert` with the tenant, the count and the cap. When
   the count cannot be read, the request gets `503` and the vault logs
-  `reveal_count_unavailable`.
-- **[code]** One user of a tenant may hold `LOCKBOX_MAX_CARDS_PER_USER` active cards (default
-  20); saving another is refused with `400`. This limit and the reveal cap are checked
-  without a lock, so both are approximate under concurrent requests.
+  `reveal_count_unavailable`. Concurrent reveals can exceed the daily cap.
+- **[code]** `LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE` sets the number of card
+  save attempts per minute across a tenant's keys and sessions (default 100).
+  Authenticated attempts count after request schema validation, including invalid
+  card numbers and expired cards. Address and credential limits apply separately.
+  Excess requests receive `429`.
+- **[code]** A user can hold `LOCKBOX_MAX_CARDS_PER_USER` active cards (default 20).
+  A tenant can hold `LOCKBOX_MAX_CARDS_PER_TENANT` active cards (default 10,000).
+  Storage limits include active cards and deleted cards until purged. The defaults of
+  200 rows per user (`LOCKBOX_MAX_CARD_ROWS_PER_USER`) and 20,000 per tenant
+  (`LOCKBOX_MAX_CARD_ROWS_PER_TENANT`) rise to match higher active limits. An explicit
+  row limit below its corresponding active limit prevents startup. Each save reserves
+  capacity against all four limits before contacting the vault. A full quota returns `400`.
 - **[code]** The client address in rate limits, in audit rows and in the check of a key's
   address ranges is taken from the forwarded headers of the proxies listed in
   `LOCKBOX_TRUST_PROXY`. Production requires that list, as addresses or CIDR ranges.
@@ -274,10 +287,13 @@ See the [API reference](API.md#authentication) for the headers each route accept
   Only the publish job has package write access. It checks the run's `wallet-release`
   approval, tag, package metadata and SHA-256 digest, then publishes that tarball with
   package scripts disabled.
-- **[operational]** Protect `main` and restrict creation of `wallet-v*` tags to release
-  administrators. Block tag updates and deletion. Configure required reviewers on the
-  `wallet-release` environment and limit deployments to wallet tags. Tag protection
-  matters because a tagged commit supplies the workflow itself.
+- **[code]** The container publish job accepts only the first attempt of a manual run
+  on the version tag. It checks for independent `container-release` approval before checkout.
+  A retry requires a new run on the same tag, with its own artifacts and approval history.
+- **[operational]** Protect `main` and restrict creation of `v*` and `wallet-v*` tags to
+  release administrators. Block tag updates and deletion. Configure required reviewers
+  on [both release environments](infra/k8s/README.md#release-a-version) and restrict each
+  to its own tags. A tagged commit supplies the workflow itself.
 - **[operational]** Run a **patch-management** process: rebuild and redeploy so that running
   images pick up updates, and remediate what the scan and the dependency audit report on a
   defined SLA.

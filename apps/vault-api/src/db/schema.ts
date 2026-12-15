@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   integer,
   numeric,
@@ -10,6 +11,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { AdminChange } from '../store/types.js';
 
 /** A consuming product (e.g. each app gets its own tenant + key pair). */
 export const tenants = pgTable('tenants', {
@@ -37,6 +39,18 @@ export const apiKeys = pgTable(
   (t) => [uniqueIndex('api_keys_key_hash_idx').on(t.keyHash)],
 );
 
+/** A slot held while the vault stores a card. Never expose it as a saved card. */
+export const cardReservations = pgTable(
+  'card_reservations',
+  {
+    id: uuid('id').primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    userId: text('user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('card_reservations_tenant_user_idx').on(t.tenantId, t.userId)],
+);
+
 /** A saved card. The PAN lives in the vault provider; we keep only a reference + metadata. */
 export const cards = pgTable(
   'cards',
@@ -62,9 +76,10 @@ export const cards = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    check('cards_default_active', sql`not ${t.isDefault} or ${t.isActive}`),
     index('cards_tenant_user_idx').on(t.tenantId, t.userId),
     // At most one default card per (tenant, user): enforced at the DB so concurrent
-    // default-card elections cannot both win (see VaultService.tokenizeCard).
+    // default-card elections cannot both win.
     uniqueIndex('cards_one_default_idx')
       .on(t.tenantId, t.userId)
       .where(sql`${t.isDefault} = true`),
@@ -130,7 +145,7 @@ export const revealTokens = pgTable(
 export const pendingAdminAudits = pgTable('pending_admin_audits', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull(),
-  event: text('event').$type<'api_key_revoked' | 'tenant_status_changed'>().notNull(),
+  event: text('event').$type<AdminChange['event']>().notNull(),
   reason: text('reason').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
 });

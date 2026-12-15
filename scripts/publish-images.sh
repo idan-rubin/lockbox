@@ -11,6 +11,12 @@ services=(vault-api hosted-fields)
 arches=(amd64 arm64)
 export GH_REPO="$GITHUB_REPOSITORY"
 
+if [[ "${1-}" != --verify ]]; then
+  [[ $# == 0 && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/tags/$tag" ]] ||
+    fail "Only a manual run for tag $tag may publish."
+  [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || fail "Start a new run to request fresh approval."
+fi
+
 mkdir release
 cd release
 for arch in "${arches[@]}"; do
@@ -30,9 +36,7 @@ done
 cat SHA256SUMS-amd64 SHA256SUMS-arm64 > SHA256SUMS
 
 if [[ "${1-}" == --verify ]]; then exit 0; fi
-[[ $# == 0 && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/tags/$tag" ]] ||
-  fail "Only a push of tag $tag may publish."
-# A rerun must not replace a published version or follow a tag moved during the build.
+# A fresh run must not replace a published version or follow a tag moved during the build.
 check_tag() {
   [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]] ||
     fail "Tag $tag no longer points to the tested commit."

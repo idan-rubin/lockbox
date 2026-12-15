@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
 import { drizzle, type PgliteDatabase } from 'drizzle-orm/pglite';
@@ -7,6 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../db/client.js';
 import * as schema from '../db/schema.js';
 import { PostgresStore } from './postgres.js';
+import { insertTestCard } from './test-cards.js';
 import { insertTestRevealToken } from './test-tokens.js';
 import type { CardRecord, MandateRecord, RevealTokenRecord } from './types.js';
 
@@ -48,6 +50,24 @@ function makeCard(overrides: Partial<CardRecord> = {}): CardRecord {
 }
 
 describe('PostgresStore', () => {
+  it('repairs inactive defaults during migration and prevents new ones', async () => {
+    const client = new PGlite();
+    try {
+      const before = drizzle(client, { schema });
+      await client.exec(await readFile('drizzle/0000_init.sql', 'utf8'));
+      const stale = makeCard({ isActive: false, isDefault: true });
+      await before.insert(schema.cards).values(stale);
+      await client.exec(await readFile('drizzle/0002_active_card_defaults.sql', 'utf8'));
+      const [row] = await before.select().from(schema.cards);
+      expect(row?.isDefault).toBe(false);
+      await expect(before.update(schema.cards).set({ isDefault: true })).rejects.toMatchObject({
+        cause: { constraint: 'cards_default_active' },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('round-trips an API key (tenant from the key)', async () => {
     await store.insertApiKey({
       id: randomUUID(),
@@ -111,7 +131,7 @@ describe('PostgresStore', () => {
 
   it('inserts, lists, and resolves the default card', async () => {
     const card = makeCard({ isDefault: true });
-    await store.insertCard(card);
+    await insertTestCard(store, card);
     await store.setDefaultCard(tenantId, 'user-1', card.id);
     const list = await store.listActiveCards(tenantId, 'user-1');
     expect(list.some((c) => c.id === card.id)).toBe(true);
@@ -121,7 +141,7 @@ describe('PostgresStore', () => {
 
   it('deactivates a card, clears its stored record, and refuses a second deactivation', async () => {
     const card = makeCard({ vaultRef: 'envelope-bundle' });
-    await store.insertCard(card);
+    await insertTestCard(store, card);
     expect(await store.deactivateCard(tenantId, 'user-1', card.id)).toBe(true);
     expect(await store.getCard(tenantId, 'user-1', card.id)).toBeNull();
     // The stored vault reference (which carries the wrapped DEK) must be cleared on delete.
@@ -154,7 +174,7 @@ describe('PostgresStore', () => {
 
   it('marks a reveal token consumed (single-use)', async () => {
     const card = makeCard();
-    await store.insertCard(card);
+    await insertTestCard(store, card);
     const token: RevealTokenRecord = {
       tokenHash: 'tok-1',
       keyId: randomUUID(),

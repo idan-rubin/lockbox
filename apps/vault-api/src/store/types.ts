@@ -4,6 +4,7 @@ export type ApiKeyKind = 'secret' | 'public';
 export type TenantStatus = 'active' | 'suspended';
 
 export type AdminChange =
+  | { event: 'card_reservation_released'; tenantId: string; cardId: string }
   | { event: 'api_key_revoked'; keyId: string; expireTokens: boolean }
   | { event: 'tenant_status_changed'; tenantId: string; status: TenantStatus };
 
@@ -20,13 +21,19 @@ export interface PendingAdminAudit {
   createdAt: Date;
 }
 
+function adminReason(change: AdminChange): string {
+  switch (change.event) {
+    case 'api_key_revoked':
+      return `key=${change.keyId}`;
+    case 'tenant_status_changed':
+      return `status=${change.status}`;
+    case 'card_reservation_released':
+      return `card=${change.cardId}`;
+  }
+}
+
 export function adminAudit(change: AdminChange, tenantId: string, createdAt: Date) {
-  return {
-    tenantId,
-    event: change.event,
-    reason: change.event === 'api_key_revoked' ? `key=${change.keyId}` : `status=${change.status}`,
-    createdAt,
-  };
+  return { tenantId, event: change.event, reason: adminReason(change), createdAt };
 }
 
 export interface ApiKeyRecord {
@@ -76,6 +83,40 @@ export interface CardRecord {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export type CardReservation = Pick<CardRecord, 'id' | 'tenantId' | 'userId'>;
+
+export type CardReservationInfo = Pick<CardRecord, 'id' | 'createdAt'>;
+
+export const RESERVATION_MIN_AGE_MINUTES = 15;
+
+export function reservationReleaseCutoff(now: Date): Date {
+  return new Date(now.getTime() - RESERVATION_MIN_AGE_MINUTES * 60_000);
+}
+
+export interface CardLimits {
+  perUser: number;
+  perTenant: number;
+  rowsPerUser: number;
+  rowsPerTenant: number;
+}
+
+interface CardCounts {
+  userActive: number;
+  userRows: number;
+  tenantActive: number;
+  tenantRows: number;
+}
+
+/** Each reservation counts as one active card and one stored row. */
+export function hasCardCapacity(limits: CardLimits, counts: CardCounts) {
+  return (
+    counts.userActive < limits.perUser &&
+    counts.userRows < limits.rowsPerUser &&
+    counts.tenantActive < limits.perTenant &&
+    counts.tenantRows < limits.rowsPerTenant
+  );
 }
 
 /** A stored card's vault reference, as key maintenance reads it. */
@@ -163,12 +204,16 @@ export interface Store {
   pendingAdminAudits(tenantId: string | undefined, limit?: number): Promise<PendingAdminAudit[]>;
   acknowledgeAdminAudit(id: string): Promise<void>;
 
-  insertCard(card: CardRecord): Promise<void>;
+  reserveCard(slot: CardReservation, limits: CardLimits): Promise<boolean>;
+  insertCard(card: Omit<CardRecord, 'isDefault'>): Promise<void>;
+  listCardReservations(tenantId: string): Promise<CardReservationInfo[]>;
+  hasCardReservation(slot: CardReservation): Promise<boolean>;
+  releaseCardReservation(slot: CardReservation): Promise<void>;
   getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null>;
   getCardByIdForTenant(tenantId: string, cardId: string): Promise<CardRecord | null>;
   listActiveCards(tenantId: string, userId: string): Promise<CardRecord[]>;
   getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null>;
-  setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<void>;
+  setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
   /**
    * Delete a card: mark its row inactive and clear its vault reference, the cardholder's name,
    * email and billing address, the last four digits and the expiry. The row itself stays until

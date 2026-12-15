@@ -213,7 +213,11 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
     LOCKBOX_REVEAL_DAILY_CAP: '500',
     LOCKBOX_RETENTION_DAYS: '30',
     LOCKBOX_AUDIT_RETENTION_DAYS: '365',
+    LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE: '250',
     LOCKBOX_MAX_CARDS_PER_USER: '1',
+    LOCKBOX_MAX_CARDS_PER_TENANT: '1500',
+    LOCKBOX_MAX_CARD_ROWS_PER_USER: '300',
+    LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '3000',
   };
 
   it('passes the limits and the previous session secret on, and drops them when unset', () => {
@@ -221,7 +225,11 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
       const box = sandbox();
       const given = { ...LIMITS, LOCKBOX_SESSION_PREVIOUS_SECRET: 'p'.repeat(32) };
 
-      expect(box.deploy(env, given).status).toBe(0);
+      const run = box.deploy(env, given);
+      expect(run.status).toBe(0);
+      expect(run.applied).toContain(
+        'observability: { accessLogs: false }\n      services: [ { name: hosted-fields, port: 80 } ]',
+      );
       expect(box.secret()).toMatchObject(given);
       const session = box.secret().LOCKBOX_SESSION_SECRET;
 
@@ -230,6 +238,18 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
       expect(box.secret().LOCKBOX_SESSION_SECRET).toBe(session);
     }
   });
+
+  it.each(['USER', 'TENANT'])(
+    'refuses contradictory card limits per %s before contacting the cluster',
+    (scope) => {
+      const active = `LOCKBOX_MAX_CARDS_PER_${scope}`;
+      const rows = `LOCKBOX_MAX_CARD_ROWS_PER_${scope}`;
+      const run = sandbox().deploy('prod', { [active]: '300', [rows]: '200' });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain(rows);
+      expect(run.calls).toBe('');
+    },
+  );
 
   it('changes nothing for a limit the vault would refuse', () => {
     const box = sandbox();
@@ -276,6 +296,13 @@ describe('deploy.sh settings passed on to the vault', { timeout: 120_000 }, () =
 });
 
 describe('deploy.sh and the cluster kubectl points at', { timeout: 120_000 }, () => {
+  it.each(['local', 'prod'] as const)('checks Traefik before changing %s', (env) => {
+    const run = sandbox().deploy(env, { STUB_OLD_TRAEFIK: '1' });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain('IngressRoute observability.accessLogs');
+    expect(changedNothing(run.calls)).toBe(true);
+  });
+
   it('asks production for the context to deploy to and changes nothing on another one', () => {
     const box = sandbox();
 
@@ -653,7 +680,11 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
       'LOCKBOX_REVEAL_DAILY_CAP',
       'LOCKBOX_RETENTION_DAYS',
       'LOCKBOX_AUDIT_RETENTION_DAYS',
+      'LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE',
       'LOCKBOX_MAX_CARDS_PER_USER',
+      'LOCKBOX_MAX_CARDS_PER_TENANT',
+      'LOCKBOX_MAX_CARD_ROWS_PER_USER',
+      'LOCKBOX_MAX_CARD_ROWS_PER_TENANT',
       'LOCKBOX_EXEC_TIMEOUT',
     ]);
     // The example shows the service account sign-in, which takes no token.
@@ -712,7 +743,11 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
         LOCKBOX_TRANSIT_K8S_JWT_PATH: '/var/run/secrets/tokens/transit',
         LOCKBOX_RETENTION_DAYS: '30',
         LOCKBOX_AUDIT_RETENTION_DAYS: '400',
+        LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE: '250',
         LOCKBOX_MAX_CARDS_PER_USER: '5',
+        LOCKBOX_MAX_CARDS_PER_TENANT: '1500',
+        LOCKBOX_MAX_CARD_ROWS_PER_USER: '300',
+        LOCKBOX_MAX_CARD_ROWS_PER_TENANT: '3000',
       },
     ]) {
       const box = sandbox();

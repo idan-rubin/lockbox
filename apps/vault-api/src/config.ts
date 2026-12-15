@@ -106,7 +106,12 @@ const configSchema = z.object({
   LOCKBOX_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
   // Days that audit rows are kept. Never less than a year.
   LOCKBOX_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(365).default(400),
+  LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE: z.coerce.number().int().min(1).default(100),
   LOCKBOX_MAX_CARDS_PER_USER: z.coerce.number().int().min(1).default(20),
+  LOCKBOX_MAX_CARDS_PER_TENANT: z.coerce.number().int().min(1).default(10_000),
+  // Includes deleted cards until the retention purge removes their rows.
+  LOCKBOX_MAX_CARD_ROWS_PER_USER: z.coerce.number().int().min(1).default(200),
+  LOCKBOX_MAX_CARD_ROWS_PER_TENANT: z.coerce.number().int().min(1).default(20_000),
 });
 
 export type Config = z.infer<typeof configSchema>;
@@ -178,6 +183,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const config = configSchema.parse(env);
   const problems: string[] = [];
+  for (const scope of ['USER', 'TENANT'] as const) {
+    const active = `LOCKBOX_MAX_CARDS_PER_${scope}` as const;
+    const rows = `LOCKBOX_MAX_CARD_ROWS_PER_${scope}` as const;
+    if (env[rows] === undefined) {
+      config[rows] = Math.max(config[rows], config[active]);
+    } else if (config[rows] < config[active]) {
+      problems.push(`${rows} must be at least ${active}`);
+    }
+  }
   const isProd = config.NODE_ENV === 'production';
   // A configured database means persisted card data — hold it to production-grade key custody
   // regardless of NODE_ENV, so forgetting NODE_ENV=production cannot silently fail open.

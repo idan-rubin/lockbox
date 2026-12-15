@@ -8,6 +8,20 @@
       "when": 1797202524185,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797350721847,
+      "tag": "0001_card_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797355069627,
+      "tag": "0002_active_card_defaults",
+      "breakpoints": true
     }
   ]
 }

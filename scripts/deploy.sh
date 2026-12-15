@@ -31,7 +31,9 @@
 #
 # Passed on to the vault when set (its own defaults apply otherwise):
 #   LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS LOCKBOX_AUDIT_RETENTION_DAYS (365 or more)
-#   LOCKBOX_MAX_CARDS_PER_USER   whole numbers from 1 up
+#   LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE
+#   LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_MAX_CARDS_PER_TENANT
+#   LOCKBOX_MAX_CARD_ROWS_PER_USER LOCKBOX_MAX_CARD_ROWS_PER_TENANT
 #   LOCKBOX_SESSION_PREVIOUS_SECRET   the session secret before a rotation (infra/k8s/README.md)
 # One that is no longer set is removed from the cluster's lockbox-secrets, and the deploy names it.
 #   LOCKBOX_RETENTION_REDUCED=true   for one run: lower a retention period the cluster holds
@@ -512,9 +514,16 @@ fi
 # Settings the vault takes as they are given. One it would refuse stops the deploy here, before
 # a rollout that cannot end.
 for name in LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS LOCKBOX_AUDIT_RETENTION_DAYS \
-  LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_EXEC_TIMEOUT; do
+  LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE \
+  LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_MAX_CARDS_PER_TENANT \
+  LOCKBOX_MAX_CARD_ROWS_PER_USER LOCKBOX_MAX_CARD_ROWS_PER_TENANT \
+  LOCKBOX_EXEC_TIMEOUT; do
   [ -z "${!name:-}" ] || is_count "${!name}" || refuse "$name must be a whole number from 1 up, in digits only"
 done
+[ -z "${LOCKBOX_MAX_CARD_ROWS_PER_USER:-}" ] || [ "$LOCKBOX_MAX_CARD_ROWS_PER_USER" -ge "${LOCKBOX_MAX_CARDS_PER_USER:-20}" ] || refuse \
+  "LOCKBOX_MAX_CARD_ROWS_PER_USER must be at least LOCKBOX_MAX_CARDS_PER_USER"
+[ -z "${LOCKBOX_MAX_CARD_ROWS_PER_TENANT:-}" ] || [ "$LOCKBOX_MAX_CARD_ROWS_PER_TENANT" -ge "${LOCKBOX_MAX_CARDS_PER_TENANT:-10000}" ] || refuse \
+  "LOCKBOX_MAX_CARD_ROWS_PER_TENANT must be at least LOCKBOX_MAX_CARDS_PER_TENANT"
 [ -z "${LOCKBOX_AUDIT_RETENTION_DAYS:-}" ] || [ "$LOCKBOX_AUDIT_RETENTION_DAYS" -ge 365 ] || refuse \
   "LOCKBOX_AUDIT_RETENTION_DAYS must be 365 or more"
 if [ -n "${LOCKBOX_SESSION_PREVIOUS_SECRET:-}" ]; then
@@ -550,6 +559,9 @@ read_deployment() {
     -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with .spec.template.metadata.annotations}}sessionFormat={{index . "lockbox/session-format"}}{{"\n"}}{{end}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
 }
 LIVE_DEPLOY="$(read_deployment)"
+
+"${KUBECTL[@]}" explain ingressroutes.spec.routes.observability.accessLogs --api-version=traefik.io/v1alpha1 >/dev/null || refuse \
+  "cannot verify IngressRoute observability.accessLogs. Check cluster access and upgrade the Traefik CRDs before deploying"
 
 # The operator scales down. Check desired replicas as well as every pod, including those
 # still terminating. Recheck after the image builds in case the old vault came back.
@@ -802,7 +814,9 @@ OPERATOR_KEYS="$OPERATOR_KEYS LOCKBOX_TRANSIT_AUTH LOCKBOX_TRANSIT_K8S_ROLE LOCK
 OPERATOR_KEYS="$OPERATOR_KEYS LOCKBOX_TRANSIT_K8S_JWT_PATH"
 # Passed on as they are given, in either environment.
 PASSED_ON="LOCKBOX_SESSION_PREVIOUS_SECRET LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS"
-PASSED_ON="$PASSED_ON LOCKBOX_AUDIT_RETENTION_DAYS LOCKBOX_MAX_CARDS_PER_USER"
+PASSED_ON="$PASSED_ON LOCKBOX_AUDIT_RETENTION_DAYS LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE"
+PASSED_ON="$PASSED_ON LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_MAX_CARDS_PER_TENANT"
+PASSED_ON="$PASSED_ON LOCKBOX_MAX_CARD_ROWS_PER_USER LOCKBOX_MAX_CARD_ROWS_PER_TENANT"
 OPERATOR_KEYS="$OPERATOR_KEYS $PASSED_ON"
 # Every copy of the key that wrapped the stored cards before this release.
 RETIRED_KEYS="LOCKBOX_KMS_PREVIOUS_SECRET LOCKBOX_KMS_PREVIOUS_KEY_ID LOCKBOX_KMS_SECRET LOCKBOX_KMS_KEY_ID"
@@ -1056,6 +1070,7 @@ spec:
       services: [ { name: vault-api, port: 8080 } ]
     - match: $FIELDS_MATCH
       kind: Rule
+      observability: { accessLogs: false }
       services: [ { name: hosted-fields, port: 80 } ]
   $TLS_BLOCK
 YAML

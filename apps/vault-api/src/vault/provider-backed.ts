@@ -1,9 +1,35 @@
 import { z } from 'zod';
-import type { DeleteInput, RevealInput, StoreInput, VaultProvider } from './provider.js';
+import {
+  UnconfirmedVaultWrite,
+  type DeleteInput,
+  type RevealInput,
+  type StoreInput,
+  type VaultProvider,
+} from './provider.js';
 
 const TIMEOUT_MS = 5000;
 
-const storeSchema = z.object({ id: z.string() });
+const connectionFailures = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function failedBeforeConnect(cause: unknown): boolean {
+  if (cause instanceof AggregateError) {
+    return cause.errors.length > 0 && cause.errors.every(failedBeforeConnect);
+  }
+  if (!cause || typeof cause !== 'object' || !('code' in cause)) return false;
+  if ('syscall' in cause) {
+    return cause.syscall === 'connect' || cause.syscall === 'getaddrinfo';
+  }
+  return typeof cause.code === 'string' && connectionFailures.has(cause.code);
+}
+
+const storeSchema = z.object({ id: z.string().min(1) });
 const revealSchema = z.object({ value: z.string() });
 
 export interface ProviderBackedVaultOptions {
@@ -42,9 +68,22 @@ export class ProviderBackedVault implements VaultProvider {
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
+    }).catch((err: unknown) => {
+      if (err instanceof Error && failedBeforeConnect(err.cause)) {
+        throw new Error('Vault connection failed');
+      }
+      throw new UnconfirmedVaultWrite('Vault store response unavailable');
     });
-    if (!res.ok) throw new Error(`Vault store failed (${res.status})`);
-    return { vaultRef: storeSchema.parse(await res.json()).id };
+    if (!res.ok) {
+      const message = `Vault store failed (${res.status})`;
+      if (res.status >= 500 || res.status === 408) throw new UnconfirmedVaultWrite(message);
+      throw new Error(message);
+    }
+    try {
+      return { vaultRef: storeSchema.parse(await res.json()).id };
+    } catch {
+      throw new UnconfirmedVaultWrite('Invalid vault store response');
+    }
   }
 
   async reveal(input: RevealInput): Promise<{ value: string }> {

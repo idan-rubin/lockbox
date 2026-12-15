@@ -142,6 +142,13 @@ docker build -f apps/hosted-fields/Dockerfile \
 
 ### Release a version
 
+Protect `main` and restrict creation of `v*` tags to release administrators with a
+GitHub tag ruleset. Block updates and deletion for everyone. Create the
+`container-release` environment, restrict deployments to `v*` tags, require a
+release administrator to review deployments, and enable **Prevent self-review**.
+Disable administrator bypass. A missing or unprotected environment leaves the
+workflow without the recorded approval it needs.
+
 The [container workflow](../../.github/workflows/containers.yml) checks that
 `apps/vault-api/package.json` and `apps/hosted-fields/package.json` share a version.
 Pull requests that change the packaging run a rehearsal. Both architectures build
@@ -158,8 +165,11 @@ docker build -t lockbox/hosted-fields:test -f apps/hosted-fields/Dockerfile .
 bash scripts/smoke-images.sh lockbox/vault-api:test lockbox/hosted-fields:test --e2e
 ```
 
-To publish, wait for CI on the chosen `main` commit to pass. Push its matching
-`vX.Y.Z` tag. The workflow publishes the scanned images to GHCR and attaches the
+Container publishing is manual. Wait for CI on the chosen `main` commit to pass,
+then push its matching `vX.Y.Z` tag. The tag alone starts no release. To request
+publication, run `gh workflow run containers.yml --ref vX.Y.Z` for that tag.
+Have a different release administrator review the build and approve the deployment.
+The workflow publishes the scanned images to GHCR and attaches the
 archives, checksums, registry digests and bills of materials to the GitHub Release.
 For the first release, verify both packages' visibility in GitHub Packages and
 test anonymous pulls before advertising public registry access. The `wallet-v*`
@@ -170,6 +180,11 @@ inspect the draft and both registry packages. Delete an incomplete draft and
 retry only after confirming that no image tags were pushed for that version.
 If any tags were pushed, keep the draft for investigation and use a new patch
 version for the next release.
+
+Only the first attempt of a run can publish. GitHub keeps approval history across
+attempts. To retry an unpublished version, repeat the manual command for the
+existing tag. The new run checks main CI, builds and tests fresh artifacts,
+and requires a new approval.
 
 ### Publish the wallet SDK
 
@@ -304,11 +319,35 @@ commands above generate both.
   finish. It applies its migrations when it starts, on a connection of their own that has no
   statement deadline. Do not put `statement_timeout` into `DATABASE_URL`: a value in the
   address replaces the vault's own, also on the migration connection.
-- The deploy passes four limits on to the vault when the values file sets them, and takes
+- The deploy passes these limits on to the vault when the values file sets them, and takes
   them out of `lockbox-secrets` again when it no longer does: `LOCKBOX_REVEAL_DAILY_CAP`
   (default 1000), `LOCKBOX_RETENTION_DAYS` (default 90), `LOCKBOX_AUDIT_RETENTION_DAYS`
-  (default 400, at least 365) and `LOCKBOX_MAX_CARDS_PER_USER` (default 20). Each is a whole
+  (default 400, at least 365), `LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE`
+  (default 100), `LOCKBOX_MAX_CARDS_PER_USER` (default 20),
+  `LOCKBOX_MAX_CARDS_PER_TENANT` (default 10,000),
+  `LOCKBOX_MAX_CARD_ROWS_PER_USER` (default 200) and
+  `LOCKBOX_MAX_CARD_ROWS_PER_TENANT` (default 20,000). Each is a whole
   number from 1 up. [SECURITY.md](../../SECURITY.md) says what each one does.
+- Set the tokenization limit for peak attempts per minute, including retries and
+  invalid card details. Each tenant gets the configured allowance independently.
+  The separate 20-per-minute limit on a browser user or the tenant's secret keys
+  still applies.
+- When omitted, each row limit rises to match its active card limit if that limit
+  exceeds the default. The vault and deploy script reject an explicit row limit
+  below the corresponding active limit. Allow space for deleted cards during
+  retention. For example, for 300 active cards and 50 deletions per user during
+  retention, set `LOCKBOX_MAX_CARD_ROWS_PER_USER=350`.
+- The startup migrations add `card_reservations` and clear default flags on deleted cards.
+  Existing cards count immediately and remain readable and deletable above the new
+  limits. Use the same limits on every replica.
+  Finish rolling out the vault before relying on the limits across replicas.
+- Failed DNS lookups and connection attempts release the slot. A timeout after
+  connecting can leave the write uncertain. Check `card_storage_unconfirmed` for
+  the affected secret type.
+- If the database fails to acknowledge a reservation, the vault logs
+  `card_reservation_unconfirmed` with the tenant and card IDs and attempts to free
+  the slot. If cleanup fails, it logs `card_cleanup_failed`. Use the
+  [reservation commands](#reconciling-card-reservations) after a crash or failed cleanup.
 - A shorter retention period deletes data at the next purge, which runs a minute after a pod
   starts. The deploy therefore refuses to lower `LOCKBOX_RETENTION_DAYS` or
   `LOCKBOX_AUDIT_RETENTION_DAYS` below the value `lockbox-secrets` holds, also when the
@@ -316,6 +355,29 @@ commands above generate both.
   lifts the refusal for that one run. When the secret holds no period and a vault already
   runs, the deploy compares with the vault's default (90 and 400 days); only a first deploy,
   with no vault running, is not compared.
+
+### Reconciling card reservations
+
+Run these commands inside a vault pod. Listing returns only tenant and card IDs and
+creation times. A reservation can belong to a save still in progress.
+
+```sh
+node dist/admin.js list-card-reservations --tenant "$TENANT_ID"
+```
+
+Drain in-flight saves. Use the provider's records for `<tenantId>:<cardId>:pan` and
+`<tenantId>:<cardId>:cvv` to confirm that neither object remains. Resolve any
+outstanding write or cleanup first. Pass the confirmation flag only after checking both objects.
+The command cannot query the provider by associated data.
+
+```sh
+node dist/admin.js release-card-reservation --tenant "$TENANT_ID" \
+  --card-id "$CARD_ID" --confirm-provider-clean
+```
+
+A release requires a matching reservation older than 15 minutes and no saved card.
+Age alone never releases a slot. If audit delivery fails, check the list again.
+Retrying delivers pending events even when the reservation has already been removed.
 
 ### Network policies
 
@@ -380,7 +442,7 @@ does not start in production without the list.
      session signing key rotation
    - with a `LOCKBOX_TRUST_PROXY` or `VAULT_EGRESS` entry outside the limits under
      [Network policies](#network-policies)
-   - when one of the four limits or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
+   - when a limit or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
      `LOCKBOX_AUDIT_RETENTION_DAYS` is below 365
    - when it would lower a retention period that `lockbox-secrets` holds and
      `LOCKBOX_RETENTION_REDUCED=true` is not set
@@ -401,7 +463,12 @@ does not start in production without the list.
    one. It removes settings dropped from the values file and keeps keys it does not manage.
    It prints the names of both.
 4. It applies the network policies, then the workloads, then the ingress: a Traefik
-   `IngressRoute` and a cert-manager `Certificate`.
+   `IngressRoute` and a cert-manager `Certificate`. Use a Traefik controller and CRD
+   that support [route access logging](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/crd/http/ingressroute/).
+   Before building images or changing the cluster, the script uses `kubectl explain`
+   to check for the field in the installed schema. The hosted-fields route sets
+   `observability.accessLogs` to `false`. Verify with a
+   harmless marker in the path and query that ingress and downstream logs omit both.
 5. It waits for the rollout. The image digests and a hash of the settings go out in one
    apply, so a deploy is one rollout. A changed value in `lockbox-secrets` changes the hash
    and restarts the vault pods, because pods read the secret only when they start. A deploy
@@ -767,6 +834,8 @@ kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>
 - `set-tenant-status --tenant <uuid> --status active|suspended` suspends a tenant or makes
   it active again. A tenant that is not `active` gets `403 Tenant is not active`, and its
   reveal tokens are refused until it is active again.
+- `list-card-reservations` and `release-card-reservation` help
+  [reconcile interrupted saves](#reconciling-card-reservations).
 - `verify-keys` and `rewrap-keys` check the stored cards and move them to the current key.
   Steps 5 and 6 of
   [the first deploy](#before-the-first-deploy-over-a-vault-that-already-stores-cards) show
@@ -779,12 +848,12 @@ kubectl -n lockbox exec deploy/vault-api -- node dist/admin.js <command>
   {"command":"purge","tokens":0,"mandates":0,"cards":0,"audit":0}
   ```
 
-Each change made with `issue-key`, `rotate-key`, `revoke-key` or `set-tenant-status` writes
-an audit row with the actor `admin-cli`. A revocation or status change saves its pending
-audit event in the same database transaction. If audit delivery fails, the change stays in
-effect and the command exits with an error. Retry the command to deliver any pending events
-for that tenant. The scheduled purge also retries pending events across tenants. Each
-event keeps its original time and is recorded once. As with any
+Key changes, tenant status changes, reservation listings and reservation releases write
+audit rows with the actor `admin-cli`. A revocation, status change or reservation
+release saves its pending audit event in the same database transaction. If audit delivery
+fails, the change stays in effect and the command exits with an error. Retry the command
+to deliver any pending events for that tenant. The scheduled purge also retries pending
+events across tenants. Each event keeps its original time and is recorded once. As with any
 `revoke-key` rerun, this also ends reveal tokens opened since the first run.
 
 These commands have no sign-in of their own. Whoever may `kubectl exec` into the `lockbox`

@@ -15,6 +15,7 @@ export interface RouteDeps {
   audit: AuditStore;
   clock: Clock;
   sessionTtlSeconds: number;
+  tenantTokenizationAttemptsPerMinute: number;
 }
 
 /** How the audit trail names the credential that acted: the API key or the session, by id. */
