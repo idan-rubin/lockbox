@@ -14,7 +14,7 @@ export GH_REPO="$GITHUB_REPOSITORY"
 if [[ "${1-}" != --verify ]]; then
   [[ $# == 0 && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/tags/$tag" ]] ||
     fail "Only a manual run for tag $tag may publish."
-  [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || fail "Start a new run to request fresh approval."
+  [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || fail "Start a new manual run for the same tag."
 fi
 
 mkdir release
@@ -34,6 +34,7 @@ for arch in "${arches[@]}"; do
   done
 done
 cat SHA256SUMS-amd64 SHA256SUMS-arm64 > SHA256SUMS
+cp "../releases/$VERSION.md" notes.md
 
 if [[ "${1-}" == --verify ]]; then exit 0; fi
 # A fresh run must not replace a published version or follow a tag moved during the build.
@@ -69,7 +70,10 @@ for service in "${services[@]}"; do
   echo "$image@$digest" >> images.txt
 done
 
-cat > notes.md <<EOF
+cat >> notes.md <<EOF
+
+### Downloads
+
 Run the self-hosted vault API and hosted card form on Linux AMD64 or ARM64.
 Download the two archives for your platform, verify them against \`SHA256SUMS\`,
 and load each with \`docker load -i <archive>\`. Each image includes a separate

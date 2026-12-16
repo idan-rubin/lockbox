@@ -291,13 +291,14 @@ See the [API reference](API.md#authentication) for the headers each route accept
   Only the publish job has package write access. It checks the run's `wallet-release`
   approval, tag, package metadata and SHA-256 digest, then publishes that tarball with
   package scripts disabled.
-- **[code]** The container publish job accepts only the first attempt of a manual run
-  on the version tag. It checks for independent `container-release` approval before checkout.
-  A retry requires a new run on the same tag, with its own artifacts and approval history.
+- **[code]** Only a repository administrator can publish container images. The workflow
+  requires a manual run on the matching version tag and successful `main` CI for that commit.
+  The publish job checks the administrator's permission before checkout and refuses reruns.
 - **[operational]** Protect `main` and restrict creation of `v*` and `wallet-v*` tags to
-  release administrators. Block tag updates and deletion. Configure required reviewers
-  on [both release environments](infra/k8s/README.md#release-a-version) and restrict each
-  to its own tags. A tagged commit supplies the workflow itself.
+  release administrators. Block tag updates and deletion. Restrict each
+  [release environment](infra/k8s/README.md#release-a-version) to its own tags.
+  The wallet workflow requires a reviewer on `wallet-release`. A tagged commit
+  supplies the workflow itself.
 - **[operational]** Run a **patch-management** process: rebuild and redeploy so that running
   images pick up updates, and remediate what the scan and the dependency audit report on a
   defined SLA.

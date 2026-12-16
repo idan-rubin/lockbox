@@ -35,10 +35,12 @@
         "$TURBO_ROOT$/.github/workflows/containers.yml",
         "$TURBO_ROOT$/apps/hosted-fields/Dockerfile",
         "$TURBO_ROOT$/apps/hosted-fields/index.html",
+        "$TURBO_ROOT$/apps/hosted-fields/package.json",
         "$TURBO_ROOT$/apps/hosted-fields/nginx*",
         "$TURBO_ROOT$/apps/hosted-fields/start.sh",
         "$TURBO_ROOT$/docker-compose.yml",
         "$TURBO_ROOT$/infra/k8s/**",
+        "$TURBO_ROOT$/releases/**",
         "$TURBO_ROOT$/scripts/*.sh",
         "$TURBO_ROOT$/scripts/values.*.env.example"
       ]

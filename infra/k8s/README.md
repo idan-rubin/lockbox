@@ -7,7 +7,7 @@ your chosen vault provider. Hosted fields serves card-entry forms on a separate 
 
 ### Use a release
 
-Choose one [Lockbox release](https://github.com/idan-rubin/lockbox/releases) for both
+Use the same [Lockbox release](https://github.com/idan-rubin/lockbox/releases) for both
 services. Each release includes Linux AMD64 and ARM64 images, CycloneDX software bills
 of materials, checksums, and an `images.txt` file with the two multi-platform registry
 digests. The React wallet SDK is versioned separately.
@@ -20,7 +20,7 @@ while read -r image; do docker pull "$image"; done < images.txt
 ```
 
 To load images offline, download `SHA256SUMS` and both `.tar.gz` files for your platform
-into an empty directory. This Linux example uses version 0.2.0 on AMD64. Set
+into an empty directory. This Linux example uses version 0.3.0 on AMD64. Set
 `arch=arm64` for ARM64.
 
 ```bash
@@ -28,21 +28,22 @@ into an empty directory. This Linux example uses version 0.2.0 on AMD64. Set
   set -e
   arch=amd64
   for service in vault-api hosted-fields; do
-    archive="lockbox-${service}-0.2.0-linux-${arch}.tar.gz"
+    archive="lockbox-${service}-0.3.0-linux-${arch}.tar.gz"
     awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check -
     docker load --input "$archive"
   done
 )
 ```
 
-Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.2.0-<arch>`.
-The registry also provides the version tag `:0.2.0` for both platforms.
-Pin the digests in `images.txt` for production. Follow the [upgrade checklist](#before-the-first-deploy-over-a-vault-that-already-stores-cards)
-before changing a running vault.
+Each archive loads as `ghcr.io/idan-rubin/lockbox/<service>:0.3.0-<arch>`.
+The registry also provides the version tag `:0.3.0` for both platforms.
+Pin the digests in `images.txt` for production. If you run 0.2.0, plan downtime
+for the [card metadata migration](#upgrading-card-metadata) and follow the
+[upgrade checklist](#before-the-first-deploy-over-a-vault-that-already-stores-cards).
 
 ### Switch to the v1 API
 
-**Do not point the 0.2.0 vault at a 0.1.0 database.** The new PostgreSQL schema
+**Do not point a 0.2.0 or newer vault at a 0.1.0 database.** The new PostgreSQL schema
 requires `reveal_tokens.key_id` and has no in-place upgrade from 0.1.0. Preserve
 the old database and its encryption keys. If you need existing data, plan and
 verify a separate transfer before switching. For a fresh start, provision an
@@ -72,7 +73,7 @@ docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec \
   --cap-drop=ALL --security-opt=no-new-privileges -p 127.0.0.1:5173:8080 \
   -e VITE_VAULT_API_URL=https://api.lockbox.example \
   -e VITE_ALLOWED_ORIGINS=https://app.example \
-  ghcr.io/idan-rubin/lockbox/hosted-fields:0.2.0
+  ghcr.io/idan-rubin/lockbox/hosted-fields:0.3.0
 ```
 
 Use the image reference loaded from the archive if working offline. Set the vault's
@@ -142,15 +143,13 @@ docker build -f apps/hosted-fields/Dockerfile \
 
 ### Release a version
 
-Protect `main` and restrict creation of `v*` tags to release administrators with a
-GitHub tag ruleset. Block updates and deletion for everyone. Create the
-`container-release` environment, restrict deployments to `v*` tags, require a
-release administrator to review deployments, and enable **Prevent self-review**.
-Disable administrator bypass. A missing or unprotected environment leaves the
-workflow without the recorded approval it needs.
+Protect `main` and restrict creation of `v*` tags to release administrators.
+Block updates and deletion of those tags. Restrict the `container-release`
+environment to `v*` tags. Any configured environment rules still apply.
 
 The [container workflow](../../.github/workflows/containers.yml) checks that
-`apps/vault-api/package.json` and `apps/hosted-fields/package.json` share a version.
+`apps/vault-api/package.json` and `apps/hosted-fields/package.json` share a version
+and that `releases/X.Y.Z.md` contains the notes for that version.
 Pull requests that change the packaging run a rehearsal. Both architectures build
 and run the images, test a card round trip in Chromium, scan the images, and export
 archives. The rehearsal loads those archives and checks their hashes, architecture,
@@ -165,10 +164,23 @@ docker build -t lockbox/hosted-fields:test -f apps/hosted-fields/Dockerfile .
 bash scripts/smoke-images.sh lockbox/vault-api:test lockbox/hosted-fields:test --e2e
 ```
 
-Container publishing is manual. Wait for CI on the chosen `main` commit to pass,
-then push its matching `vX.Y.Z` tag. The tag alone starts no release. To request
-publication, run `gh workflow run containers.yml --ref vX.Y.Z` for that tag.
-Have a different release administrator review the build and approve the deployment.
+Container publishing is manual. Once the release PR is merged, wait for CI on
+the exact `main` commit to pass. Set `TESTED_COMMIT` to its full SHA.
+Fetch that commit and push only the new tag.
+Neither merging nor pushing the tag publishes anything.
+
+```bash
+git fetch origin main
+git tag v0.3.0 "$TESTED_COMMIT"
+git push origin refs/tags/v0.3.0
+```
+
+When ready to publish, a repository administrator starts a fresh run.
+
+```bash
+gh workflow run containers.yml --ref v0.3.0
+```
+
 The workflow publishes the scanned images to GHCR and attaches the
 archives, checksums, registry digests and bills of materials to the GitHub Release.
 For the first release, verify both packages' visibility in GitHub Packages and
@@ -181,10 +193,14 @@ retry only after confirming that no image tags were pushed for that version.
 If any tags were pushed, keep the draft for investigation and use a new patch
 version for the next release.
 
-Only the first attempt of a run can publish. GitHub keeps approval history across
-attempts. To retry an unpublished version, repeat the manual command for the
-existing tag. The new run checks main CI, builds and tests fresh artifacts,
-and requires a new approval.
+Only the first attempt of a run can publish. To retry an unpublished version,
+repeat the manual command for the existing tag. The new run checks main CI
+and builds and tests fresh artifacts.
+
+Keep one published GitHub Release. After verifying the new downloads, checksums
+and registry images, manually delete the previous release and its attached files
+from the Releases page. Keep its Git tag and registry images. The workflow
+does not delete releases or deploy to a running vault.
 
 ### Publish the wallet SDK
 
@@ -549,6 +565,10 @@ If the deploy fails before that point, the vault stays at zero replicas until yo
 or restore the previous settings and scale it back up.
 
 ### Upgrading card metadata
+
+For the first upgrade from 0.2.0, pause checkouts, drain in-flight requests
+and verify a restorable backup of the database and its keys. Once migration
+starts, rolling back the image alone cannot restore service on 0.2.0.
 
 Before running any command from this version against an existing database, stop
 the old pods as described above. The production deploy checks the
