@@ -19,7 +19,7 @@ trail of each reveal.
   <a href="#security">
     <picture>
       <source media="(max-width: 620px)" srcset=".github/assets/security-narrow.svg" />
-      <img src=".github/assets/security.svg" width="626" alt="No findings reported in the linked Daybreak commit scan. OpenAI Daybreak monitors commits and Claude Code helps with security reviews." />
+      <img src=".github/assets/security.svg" width="626" alt="Protected by OpenAI Daybreak through automated commit monitoring." />
     </picture>
   </a>
 </p>
@@ -176,10 +176,9 @@ different environments.
 
 ## Security
 
-We use [Claude Code’s Security Guidance plugin](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance)
-to review changes during development. [OpenAI Daybreak Defense Factory](https://help.openai.com/en/articles/20001107-codex-security)
-automatically scans new commits to `main`. Daybreak reported no findings for the
-[0.2.0 release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052).
+[OpenAI Daybreak](https://help.openai.com/en/articles/20001107-codex-security) monitors
+commits to `main` for potential security issues. We prioritize fixes for findings
+rated **High** or **Critical**.
 
 > [!IMPORTANT]
 > A tenant secret key can access that tenant's stored cards. Your backend must verify
