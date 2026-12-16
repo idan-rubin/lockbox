@@ -6,8 +6,9 @@ import { type Kms, LocalKms } from '../crypto/kms.js';
 import { InMemoryStore } from '../store/memory.js';
 import { cardRecord, insertTestCard } from '../store/test-cards.js';
 import { insertTestRevealToken } from '../store/test-tokens.js';
-import { panAad } from '../vault/aad.js';
+import { metadataAad, panAad } from '../vault/aad.js';
 import { EnvelopeVaultProvider } from '../vault/envelope.js';
+import { assertCardKeysConfigured } from '../vault/key-check.js';
 import type { RevealInput, VaultProvider } from '../vault/provider.js';
 import { ProviderBackedVault } from '../vault/provider-backed.js';
 import { runAdmin, USAGE } from './commands.js';
@@ -337,6 +338,45 @@ describe('admin verify-keys', () => {
 });
 
 describe('admin rewrap-keys', () => {
+  it('retains the previous key until the metadata of a current card has moved too', async () => {
+    const store = new InMemoryStore();
+    const id = randomUUID();
+    const pan = await current.store({
+      tenantId: TENANT,
+      classification: 'pan',
+      value: PAN,
+      aad: panAad(TENANT, id),
+    });
+    const metadata = {
+      tenantId: TENANT,
+      classification: 'metadata' as const,
+      value: '{"card_holder":"Ada"}',
+      aad: metadataAad(TENANT, id),
+    };
+    const old = await before.store(metadata);
+    await insertTestCard(
+      store,
+      cardRecord({ id, tenantId: TENANT, vaultRef: pan.vaultRef, metadataRef: old.vaultRef }),
+    );
+    await expect(assertCardKeysConfigured(store, currentOnly)).rejects.toThrow(/old/);
+    expect((await run(['verify-keys'], store, current)).report).toMatchObject({
+      total: 1,
+      previous: 1,
+      unreadable: 0,
+    });
+    expect((await run(['rewrap-keys'], store, current)).report).toMatchObject({
+      rewrapped: 1,
+      failed: 0,
+    });
+    const [card] = await store.listCardVaultRefs(null, 10);
+    if (!card?.metadataRef) throw new Error('Missing metadata');
+    expect(card.vaultRef).toBe(pan.vaultRef);
+    expect(
+      await currentOnly.reveal({ tenantId: TENANT, vaultRef: card.metadataRef, aad: metadata.aad }),
+    ).toEqual({ value: metadata.value });
+    expect((await run(['verify-keys'], store, currentOnly)).code).toBe(0);
+  });
+
   it('moves every stored card to the current key', async () => {
     const store = await migratingStore();
     const { code, report, err } = await run(['rewrap-keys'], store, current);

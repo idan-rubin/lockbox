@@ -18,6 +18,7 @@
 #   LOCKBOX_SEED            JSON array of tenants to register (optional; consumers can self-register)
 #   LOCKBOX_KUBE_CONTEXT    the kubectl context to deploy to (prod: required). The deploy stops
 #                           when kubectl points at another one
+#   LOCKBOX_VAULT_STARTUP_SECONDS  seconds for startup checks and metadata migration
 #   LOCKBOX_EXEC_TIMEOUT    seconds a command in the vault pod may take (600)
 #   prod: DATABASE_URL must set sslmode=verify-full and name one host; REDIS_URL must be
 #         rediss:// with a password and no query parameters
@@ -40,7 +41,7 @@
 #                                    (also by no longer setting it). The deploy stops otherwise;
 #                                    this is never written to the cluster
 #
-# In prod stop the vault before changing the session token format or signing key, switching
+# In prod stop the vault before changing the card metadata format, session format or signing key, switching
 # from local KMS to Transit, moving the database or changing REDIS_URL.
 # A new Redis address ends all sessions, since the old server holds their revocations.
 # Changing the KMS or the database under stored cards (prod; see infra/k8s/README.md):
@@ -403,6 +404,7 @@ RESET_SESSIONS=false
 DRAIN_REASON=""
 # Bump this pod-template marker when the old and new vaults cannot verify each other's tokens.
 SESSION_FORMAT=kid-v1
+CARD_METADATA_FORMAT=vault-v1
 EXAMPLE_HOST='(^|[^A-Za-z0-9-])example(\.(com|net|org))?($|[^A-Za-z0-9.-])'
 # How the vault signs in to the transit KMS: with a token it is given, or as its own service
 # account.
@@ -517,7 +519,7 @@ for name in LOCKBOX_REVEAL_DAILY_CAP LOCKBOX_RETENTION_DAYS LOCKBOX_AUDIT_RETENT
   LOCKBOX_TENANT_TOKENIZATION_ATTEMPTS_PER_MINUTE \
   LOCKBOX_MAX_CARDS_PER_USER LOCKBOX_MAX_CARDS_PER_TENANT \
   LOCKBOX_MAX_CARD_ROWS_PER_USER LOCKBOX_MAX_CARD_ROWS_PER_TENANT \
-  LOCKBOX_EXEC_TIMEOUT; do
+  LOCKBOX_EXEC_TIMEOUT LOCKBOX_VAULT_STARTUP_SECONDS; do
   [ -z "${!name:-}" ] || is_count "${!name}" || refuse "$name must be a whole number from 1 up, in digits only"
 done
 [ -z "${LOCKBOX_MAX_CARD_ROWS_PER_USER:-}" ] || [ "$LOCKBOX_MAX_CARD_ROWS_PER_USER" -ge "${LOCKBOX_MAX_CARDS_PER_USER:-20}" ] || refuse \
@@ -556,7 +558,7 @@ read_secret() {
 LIVE_SECRET="$(read_secret)"
 read_deployment() {
   "${KUBECTL[@]}" get deploy vault-api -n "$NS" --ignore-not-found \
-    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with .spec.template.metadata.annotations}}sessionFormat={{index . "lockbox/session-format"}}{{"\n"}}{{end}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
+    -o go-template='deployment={{.metadata.name}}{{"\n"}}replicas={{.spec.replicas}}{{"\n"}}{{with .metadata.annotations}}metadataMigrated={{index . "lockbox/card-metadata-migrated"}}{{"\n"}}{{end}}{{with .spec.template.metadata.annotations}}sessionFormat={{index . "lockbox/session-format"}}{{"\n"}}cardMetadataFormat={{index . "lockbox/card-metadata-format"}}{{"\n"}}{{end}}{{with index .spec.template.spec.containers 0}}{{range .env}}{{if .value}}{{.name}}={{.value}}{{"\n"}}{{end}}{{end}}{{end}}'
 }
 LIVE_DEPLOY="$(read_deployment)"
 
@@ -661,7 +663,9 @@ if [ "$ENV" = prod ]; then
   # The previous signer lets new pods read old tokens. Old pods still cannot read new tokens.
   # Removing a previous signer after its tokens expire leaves the current signer unchanged.
   if [ -n "$LIVE_DEPLOY" ]; then
-    if [ "$(live_env sessionFormat)" != "$SESSION_FORMAT" ]; then
+    if [ "$(live_env cardMetadataFormat)" != "$CARD_METADATA_FORMAT" ]; then
+      DRAIN_REASON="migrating card metadata"
+    elif [ "$(live_env sessionFormat)" != "$SESSION_FORMAT" ]; then
       DRAIN_REASON="changing the session token format"
     elif [ -z "$(live_b64 LOCKBOX_SESSION_SECRET)" ]; then
       DRAIN_REASON="generating a new LOCKBOX_SESSION_SECRET"
@@ -773,6 +777,19 @@ if [ "$ENV" = prod ]; then
 fi
 
 if [ -n "$DRAIN_REASON" ]; then require_stopped_vault; fi
+
+# Give the first startup time to seal older rows. Keep the rollout deadline beyond
+# the startup probe and leave time for scheduling and readiness.
+STARTUP_SECONDS="${LOCKBOX_VAULT_STARTUP_SECONDS:-300}"
+if [ "$(live_env metadataMigrated)" != "$CARD_METADATA_FORMAT" ] \
+  || [ "$(live_env cardMetadataFormat)" != "$CARD_METADATA_FORMAT" ] \
+  || [ "${LOCKBOX_DATABASE_MOVED:-}" = true ]; then
+  STARTUP_SECONDS="${LOCKBOX_VAULT_STARTUP_SECONDS:-3600}"
+fi
+PROBE_PERIOD=5
+STARTUP_FAILURES=$(( (STARTUP_SECONDS + PROBE_PERIOD - 1) / PROBE_PERIOD + 1 ))
+PROGRESS_SECONDS=$(( STARTUP_FAILURES * PROBE_PERIOD + 60 ))
+ROLLOUT_SECONDS=$(( PROGRESS_SECONDS + 60 ))
 
 # --- 1. Build + push images (hosted-fields bakes its origin + CSP at build time) ----------
 # A failed build stops here, before the cluster is touched.
@@ -1033,11 +1050,19 @@ metadata:
   name: vault-api
   namespace: $NS
 spec:
+  progressDeadlineSeconds: $PROGRESS_SECONDS
   template:
     metadata:
       annotations:
         lockbox/config-hash: "$CONFIG_HASH"
         lockbox/session-format: "$SESSION_FORMAT"
+        lockbox/card-metadata-format: "$CARD_METADATA_FORMAT"
+    spec:
+      containers:
+        - name: vault-api
+          startupProbe:
+            periodSeconds: $PROBE_PERIOD
+            failureThreshold: $STARTUP_FAILURES
 YAML
 "${KUBECTL[@]}" apply -k "$OVERLAY"
 trap - EXIT
@@ -1078,12 +1103,17 @@ YAML
 log "Waiting for rollout"
 # A vault that cannot use its key, or that finds stored cards under a key it does not hold,
 # does not start, so the rollout never ends.
-"${KUBECTL[@]}" -n "$NS" rollout status deploy/vault-api --timeout=240s || {
+"${KUBECTL[@]}" -n "$NS" rollout status deploy/vault-api --timeout="${ROLLOUT_SECONDS}s" || {
   echo "the new vault did not become ready. Check the available replicas before sending traffic." >&2
   echo "The log of a new pod says why: kubectl -n $NS get pods -l app=vault-api," \
     "then kubectl -n $NS logs <pod>" >&2
   exit 1
 }
+# Only ready pods have completed the migration. Keep the completion marker off
+# the pod template so recording it does not start another rollout.
+if [ "$(live_env metadataMigrated)" != "$CARD_METADATA_FORMAT" ]; then
+  "${KUBECTL[@]}" -n "$NS" annotate deployment/vault-api "lockbox/card-metadata-migrated=$CARD_METADATA_FORMAT" --overwrite
+fi
 "${KUBECTL[@]}" -n "$NS" rollout status deploy/hosted-fields --timeout=180s
 
 # --- 4. Stored cards must decrypt after a change of key or database -----------------------

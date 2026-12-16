@@ -37,16 +37,17 @@ export function createPostgres(url: string): PostgresConnection {
 }
 
 /**
- * Runs `work` on a connection of its own and closes it afterwards, also when the work fails.
+ * Runs `work` in a dedicated pool and closes it afterwards, also when the work fails.
  * A migration may take longer than a request: an index build or a backfill on a large table
  * is not cut off by the statement deadline here. Only its wait for a lock has a limit.
  */
 export async function withMigrationConnection<T>(
   url: string,
   work: (db: Database) => Promise<T>,
+  maxConnections = 1,
 ): Promise<T> {
   const sql = postgres(url, {
-    max: 1,
+    max: maxConnections,
     connect_timeout: CONNECT_TIMEOUT_SECONDS,
     connection: MIGRATION_DEADLINES,
     onnotice: PRINT_NO_NOTICES,

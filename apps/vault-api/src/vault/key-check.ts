@@ -1,6 +1,7 @@
 import { TransitError } from '../crypto/transit-kms.js';
 import { errorType } from '../errors.js';
 import type { CardVaultRef, Store } from '../store/types.js';
+import { cardSecrets } from './aad.js';
 import { isRewrappable, type RewrappableVault, type VaultProvider } from './provider.js';
 
 const PAGE_SIZE = 500;
@@ -85,19 +86,25 @@ export async function assertCardKeysConfigured(
   let afterId: string | null = null;
   for (;;) {
     const page: CardVaultRef[] = await store.listCardVaultRefs(afterId, PAGE_SIZE);
-    for (const { vaultRef } of page) {
+    for (const card of page) {
       summary.cards += 1;
-      const key = vault.wrappingKey(vaultRef);
-      if (key.id === null) {
-        summary.unparseable += 1;
-      } else if (key.state === 'unknown') {
-        missing.add(key.id);
-        wrappedByMissing += 1;
-      } else {
-        const known = held.get(key.id) ?? { current: key.state === 'current', probes: [] };
-        if (known.probes.length < PROBES_PER_KEY) known.probes.push(vaultRef);
-        held.set(key.id, known);
+      let unparseable = false;
+      let missingKey = false;
+      for (const { vaultRef } of cardSecrets(card)) {
+        const key = vault.wrappingKey(vaultRef);
+        if (key.id === null) {
+          unparseable = true;
+        } else if (key.state === 'unknown') {
+          missing.add(key.id);
+          missingKey = true;
+        } else {
+          const known = held.get(key.id) ?? { current: key.state === 'current', probes: [] };
+          if (known.probes.length < PROBES_PER_KEY) known.probes.push(vaultRef);
+          held.set(key.id, known);
+        }
       }
+      if (unparseable) summary.unparseable += 1;
+      if (missingKey) wrappedByMissing += 1;
     }
     const last = page.at(-1);
     if (!last || page.length < PAGE_SIZE) break;

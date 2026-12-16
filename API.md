@@ -49,7 +49,11 @@ Discard the token in the client as well.
 The response is an array, empty when the customer has no saved cards. Each entry
 includes `id`, `lastFourDigits`, `cardType`, `expiryDate` (`MM/YY`), `isDefault`
 and `isCvvValid`. The fields `cardHolderName` and `cvvAvailableUntil` can be
-absent or null. Use `id` as the mandate's `card_id` to select a specific card.
+absent or null. Card names load in parallel with a shared five-second deadline.
+A failed or timed-out read leaves that name null. The card remains available for
+deletion. A reveal still requires readable metadata when the card has a metadata
+reference. Use `id` as the mandate's `card_id` to select
+a specific card.
 
 ### Create a mandate
 
@@ -110,6 +114,18 @@ Tokenization requires `card_number`, `card_exp` (`MM/YY` or `MM/YYYY`) and
 contains `id`, `cardType`, `lastFourDigits` and `expiryDate`. For a saved card,
 the CVV endpoint accepts a three- or four-digit string and returns its expiry
 time. It rejects requests that include a tenant key.
+
+Keep card numbers and security codes in their designated fields. Tokenization
+returns `400 validation_error` for a field containing the submitted card number,
+even when surrounded by other digits. In names and billing fields, the check
+ignores spaces and punctuation between digits. In email addresses, it keeps
+digit groups on either side of `@`, `.` or `/` separate. Other 13–19 digit
+candidates must have a recognized card prefix and pass Luhn to be flagged.
+
+The API also rejects copies of the submitted CVV and common security-code labels
+such as `CVV123`, `CVV is 123`, `CSC 123` and `123 CVV`.
+A three- or four-digit field is allowed for postal codes and a three-digit field
+for numeric country codes, provided the value differs from the submitted CVV.
 
 Saving a card returns `400 validation_error` when the user or tenant reaches a
 [card limit](SECURITY.md#monitoring--incident-response-pci-dss-req-10-11). Deleted

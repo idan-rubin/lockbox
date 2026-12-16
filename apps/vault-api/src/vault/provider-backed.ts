@@ -44,6 +44,7 @@ export interface ProviderBackedVaultOptions {
  */
 export class ProviderBackedVault implements VaultProvider {
   readonly name = 'provider-backed';
+  readonly storesExternally = true;
 
   constructor(private readonly options: ProviderBackedVaultOptions) {}
 
@@ -58,7 +59,9 @@ export class ProviderBackedVault implements VaultProvider {
     if (!input.aad) throw new Error('AAD is required for provider-backed storage');
     const res = await fetch(`${this.options.baseUrl}/v1/secrets`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: input.idempotencyKey
+        ? { ...this.headers(), 'idempotency-key': input.idempotencyKey }
+        : this.headers(),
       body: JSON.stringify({
         tenant_id: input.tenantId,
         classification: input.classification,
@@ -95,7 +98,7 @@ export class ProviderBackedVault implements VaultProvider {
         headers: this.headers(),
         body: JSON.stringify({ tenant_id: input.tenantId, aad: input.aad }),
         redirect: 'error',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: input.signal ?? AbortSignal.timeout(TIMEOUT_MS),
       },
     );
     if (!res.ok) throw new Error(`Vault reveal failed (${res.status})`);

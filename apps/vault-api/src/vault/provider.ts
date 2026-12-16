@@ -1,5 +1,5 @@
 /** Classification of a stored secret — drives handling and retention. */
-export type SecretClassification = 'pan' | 'cvv';
+export type SecretClassification = 'pan' | 'cvv' | 'metadata';
 
 export interface StoreInput {
   tenantId: string;
@@ -9,9 +9,12 @@ export interface StoreInput {
   aad?: string;
   /** Retention hint for transient secrets (CVV); providers should expire the value at this TTL. */
   ttlSeconds?: number;
+  /** Retries during migration must resolve to the same live object after an interrupted write. */
+  idempotencyKey?: string;
 }
 
 export interface RevealInput {
+  signal?: AbortSignal;
   tenantId: string;
   vaultRef: string;
   aad?: string;
@@ -36,6 +39,8 @@ export class UnconfirmedVaultWrite extends Error {}
  */
 export interface VaultProvider {
   readonly name: string;
+  /** Deleting the database reference alone leaves a live object at the provider. */
+  readonly storesExternally?: boolean;
   store(input: StoreInput): Promise<{ vaultRef: string }>;
   reveal(input: RevealInput): Promise<{ value: string }>;
   delete(input: DeleteInput): Promise<void>;

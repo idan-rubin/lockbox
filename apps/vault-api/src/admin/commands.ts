@@ -2,7 +2,7 @@ import type { AuditStore } from '../audit/store.js';
 import { databaseErrorCode, isConnectionError, isQueryError } from '../errors.js';
 import { purgeExpired, type RetentionPeriods } from '../retention.js';
 import type { CardVaultRef, Store } from '../store/types.js';
-import { panAad } from '../vault/aad.js';
+import { cardSecrets, type CardSecret } from '../vault/aad.js';
 import { keyFailureReason } from '../vault/key-check.js';
 import {
   isRewrappable,
@@ -99,20 +99,21 @@ async function* storedCards(store: Store): AsyncGenerator<CardVaultRef> {
   }
 }
 
-function panInput(card: CardVaultRef, vaultRef = card.vaultRef) {
-  return { tenantId: card.tenantId, vaultRef, aad: panAad(card.tenantId, card.id) };
+function secretInput({ tenantId, vaultRef, aad }: CardSecret, ref = vaultRef) {
+  return { tenantId, vaultRef: ref, aad };
 }
 
 /** Names a card and the key its reference names. It never carries the reference itself. */
 function cardLine(
   command: AdminCommand,
   counted: string,
-  card: CardVaultRef,
+  card: CardSecret,
   key: WrappingKey,
   reason: string,
 ): string {
   const keyId = key.id === null ? 'unparsed' : JSON.stringify(key.id);
-  return `${command}: ${counted} card ${card.id} tenant ${card.tenantId} key ${keyId}: ${reason}`;
+  const field = card.field === 'metadataRef' ? ' metadata' : '';
+  return `${command}: ${counted} card ${card.id} tenant ${card.tenantId}${field} key ${keyId}: ${reason}`;
 }
 
 function unknownKeyReason(key: WrappingKey): string {
@@ -142,7 +143,7 @@ function reportLine(report: object, stopped: boolean): string {
   return JSON.stringify(stopped ? { ...report, stopped } : report);
 }
 
-/** Counts stored cards by the key that wrapped them and decrypts each one it can. */
+/** Count each card once, even partway through rewrapping its two references. */
 async function verifyKeys({ store, vault, out, err }: KeyDeps): Promise<number> {
   const report = {
     command: 'verify-keys',
@@ -156,21 +157,31 @@ async function verifyKeys({ store, vault, out, err }: KeyDeps): Promise<number> 
   let failuresInARow = 0;
   for await (const card of storedCards(store)) {
     report.total += 1;
-    const key = vault.wrappingKey(card.vaultRef);
-    report[key.state] += 1;
-    if (key.state === 'unknown') {
-      if (key.id !== null) unknownKeyIds.add(key.id);
-      err(cardLine('verify-keys', 'unknown', card, key, unknownKeyReason(key)));
-      continue;
+    let state: WrappingKey['state'] = 'current';
+    let unreadable = false;
+    for (const secret of cardSecrets(card)) {
+      const key = vault.wrappingKey(secret.vaultRef);
+      if (key.state === 'unknown') {
+        state = 'unknown';
+        if (key.id !== null) unknownKeyIds.add(key.id);
+        err(cardLine('verify-keys', 'unknown', secret, key, unknownKeyReason(key)));
+        continue;
+      }
+      if (state === 'current') state = key.state;
+      try {
+        await vault.verify(secretInput(secret));
+      } catch (cause) {
+        unreadable = true;
+        err(cardLine('verify-keys', 'unreadable', secret, key, failureReason(cause)));
+      }
     }
-    try {
-      await vault.verify(panInput(card));
-      failuresInARow = 0;
-    } catch (cause) {
+    report[state] += 1;
+    if (unreadable) {
       report.unreadable += 1;
-      err(cardLine('verify-keys', 'unreadable', card, key, failureReason(cause)));
       failuresInARow += 1;
       if (failuresInARow === MAX_FAILURES_IN_A_ROW) break;
+    } else if (state !== 'unknown') {
+      failuresInARow = 0;
     }
   }
   const stopped = failuresInARow === MAX_FAILURES_IN_A_ROW;
@@ -179,43 +190,49 @@ async function verifyKeys({ store, vault, out, err }: KeyDeps): Promise<number> 
   return report.unknown + report.unreadable > 0 ? 1 : 0;
 }
 
-/** Moves cards wrapped by a previous key to the current one. Safe to run again. */
+/** Moves references wrapped by a previous key to the current one. Safe to run again. */
 async function rewrapKeys({ store, vault, out, err }: KeyDeps): Promise<number> {
   const report = { command: 'rewrap-keys', total: 0, rewrapped: 0, current: 0, failed: 0 };
   let failuresInARow = 0;
   for await (const card of storedCards(store)) {
     report.total += 1;
-    const key = vault.wrappingKey(card.vaultRef);
-    if (key.state === 'current') {
-      report.current += 1;
-      continue;
+    let outcome: 'current' | 'failed' | 'rewrapped' = 'current';
+    for (const secret of cardSecrets(card)) {
+      const key = vault.wrappingKey(secret.vaultRef);
+      if (key.state === 'current') continue;
+      const failed = (reason: string) =>
+        err(cardLine('rewrap-keys', 'failed', secret, key, reason));
+      if (key.state === 'unknown') {
+        failed(unknownKeyReason(key));
+        outcome = 'failed';
+        break;
+      }
+      try {
+        const { vaultRef } = await vault.rewrap(secret.vaultRef);
+        await vault.verify(secretInput(secret, vaultRef));
+        failuresInARow = 0;
+        const replaced = await store.replaceCardVaultRef(
+          card.tenantId,
+          card.id,
+          secret.vaultRef,
+          vaultRef,
+          secret.field,
+        );
+        if (!replaced) {
+          failed('the stored reference changed during the run');
+          outcome = 'failed';
+          break;
+        }
+        outcome = 'rewrapped';
+      } catch (cause) {
+        failed(failureReason(cause));
+        failuresInARow += 1;
+        outcome = 'failed';
+        break;
+      }
     }
-    const failed = (reason: string) => {
-      report.failed += 1;
-      err(cardLine('rewrap-keys', 'failed', card, key, reason));
-    };
-    if (key.state === 'unknown') {
-      failed(unknownKeyReason(key));
-      continue;
-    }
-    try {
-      const { vaultRef } = await vault.rewrap(card.vaultRef);
-      await vault.verify(panInput(card, vaultRef));
-      // The key service answered, whatever becomes of the swap.
-      failuresInARow = 0;
-      const replaced = await store.replaceCardVaultRef(
-        card.tenantId,
-        card.id,
-        card.vaultRef,
-        vaultRef,
-      );
-      if (replaced) report.rewrapped += 1;
-      else failed('the stored reference changed during the run');
-    } catch (cause) {
-      failed(failureReason(cause));
-      failuresInARow += 1;
-      if (failuresInARow === MAX_FAILURES_IN_A_ROW) break;
-    }
+    report[outcome] += 1;
+    if (failuresInARow === MAX_FAILURES_IN_A_ROW) break;
   }
   const stopped = failuresInARow === MAX_FAILURES_IN_A_ROW;
   if (stopped) err(stopLine('rewrap-keys', 'rewrap'));
@@ -224,8 +241,8 @@ async function rewrapKeys({ store, vault, out, err }: KeyDeps): Promise<number> 
 }
 
 /** Runs the retention purge once, the same one the server runs every day. */
-async function purge({ store, audit, now, retention, out }: AdminDeps): Promise<number> {
-  const counts = await purgeExpired({ store, audit }, now(), retention);
+async function purge({ store, audit, vault, now, retention, out }: AdminDeps): Promise<number> {
+  const counts = await purgeExpired({ store, audit, vault }, now(), retention);
   out(JSON.stringify({ command: 'purge', ...counts }));
   return 0;
 }

@@ -125,6 +125,10 @@ const STUBS: Record<string, string[]> = {
     // An earlier release has no session-format annotation on its pod template.
     '    format="${STUB_SESSION_FORMAT-kid-v1}"',
     '    [ -z "$format" ] || printf "sessionFormat=%s\\n" "$format"',
+    '    metadata="${STUB_CARD_METADATA_FORMAT-vault-v1}"',
+    '    [ -z "$metadata" ] || printf "cardMetadataFormat=%s\\n" "$metadata"',
+    '    migrated="${STUB_METADATA_MIGRATED-vault-v1}"',
+    '    [ -z "$migrated" ] || printf "metadataMigrated=%s\\n" "$migrated"',
     '    provider="${STUB_LIVE_PROVIDER-envelope}"',
     '    [ -z "$provider" ] || printf "LOCKBOX_VAULT_PROVIDER=%s\\n" "$provider"',
     '    [ -z "$STUB_LIVE_KMS" ] || printf "LOCKBOX_KMS=%s\\n" "$STUB_LIVE_KMS"',

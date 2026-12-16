@@ -8,6 +8,7 @@ import {
   gt,
   inArray,
   isNull,
+  isNotNull,
   lt,
   ne,
   notExists,
@@ -39,9 +40,11 @@ import type {
   ApiKeyRecord,
   CardLimits,
   CardRecord,
+  CardRefField,
   CardReservation,
   CardReservationInfo,
   CardVaultRef,
+  PendingMetadataDelete,
   MandateRecord,
   NewApiKey,
   RevealTokenInsertResult,
@@ -49,6 +52,22 @@ import type {
   Store,
   TenantStatus,
 } from './types.js';
+
+const cardColumns = {
+  id: cards.id,
+  tenantId: cards.tenantId,
+  userId: cards.userId,
+  vaultRef: cards.vaultRef,
+  metadataRef: cards.metadataRef,
+  last4: cards.last4,
+  brand: cards.brand,
+  expMonth: cards.expMonth,
+  expYear: cards.expYear,
+  isDefault: cards.isDefault,
+  isActive: cards.isActive,
+  createdAt: cards.createdAt,
+  updatedAt: cards.updatedAt,
+} satisfies Record<keyof CardRecord, unknown>;
 
 // The column is free text. Whatever is not 'active' must never read as active.
 function tenantStatus(status: string): TenantStatus {
@@ -340,7 +359,7 @@ export class PostgresStore implements Store {
 
   async getCard(tenantId: string, userId: string, cardId: string): Promise<CardRecord | null> {
     const rows = await this.db
-      .select()
+      .select(cardColumns)
       .from(cards)
       .where(
         and(
@@ -356,7 +375,7 @@ export class PostgresStore implements Store {
 
   async getCardByIdForTenant(tenantId: string, cardId: string): Promise<CardRecord | null> {
     const rows = await this.db
-      .select()
+      .select(cardColumns)
       .from(cards)
       .where(and(eq(cards.id, cardId), eq(cards.tenantId, tenantId), eq(cards.isActive, true)))
       .limit(1);
@@ -365,7 +384,7 @@ export class PostgresStore implements Store {
 
   async listActiveCards(tenantId: string, userId: string): Promise<CardRecord[]> {
     return this.db
-      .select()
+      .select(cardColumns)
       .from(cards)
       .where(and(eq(cards.tenantId, tenantId), eq(cards.userId, userId), eq(cards.isActive, true)))
       .orderBy(asc(cards.createdAt));
@@ -373,7 +392,7 @@ export class PostgresStore implements Store {
 
   async getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null> {
     const rows = await this.db
-      .select()
+      .select(cardColumns)
       .from(cards)
       .where(and(eq(cards.tenantId, tenantId), eq(cards.userId, userId), eq(cards.isActive, true)))
       .orderBy(desc(cards.isDefault), asc(cards.createdAt))
@@ -397,7 +416,12 @@ export class PostgresStore implements Store {
     });
   }
 
-  async deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean> {
+  async deactivateCard(
+    tenantId: string,
+    userId: string,
+    cardId: string,
+    pendingMetadataRef: string | null = null,
+  ): Promise<boolean> {
     const updated = await this.db
       .update(cards)
       .set({
@@ -407,13 +431,7 @@ export class PostgresStore implements Store {
         last4: '',
         expMonth: 0,
         expYear: 0,
-        cardholderName: null,
-        email: null,
-        billingLine1: null,
-        billingCity: null,
-        billingState: null,
-        billingZip: null,
-        billingCountry: null,
+        metadataRef: pendingMetadataRef,
         updatedAt: new Date(),
       })
       .where(
@@ -428,9 +446,54 @@ export class PostgresStore implements Store {
     return updated.length > 0;
   }
 
+  async pendingMetadataDeletes(
+    afterId: string | null,
+    limit: number,
+  ): Promise<PendingMetadataDelete[]> {
+    return this.db
+      .select({
+        id: cards.id,
+        tenantId: cards.tenantId,
+        metadataRef: sql<string>`${cards.metadataRef}`,
+      })
+      .from(cards)
+      .where(
+        and(
+          eq(cards.isActive, false),
+          isNotNull(cards.metadataRef),
+          afterId === null ? undefined : gt(cards.id, afterId),
+        ),
+      )
+      .orderBy(asc(cards.id))
+      .limit(limit);
+  }
+
+  async completeMetadataDelete({
+    id,
+    tenantId,
+    metadataRef,
+  }: PendingMetadataDelete): Promise<void> {
+    await this.db
+      .update(cards)
+      .set({ metadataRef: null })
+      .where(
+        and(
+          eq(cards.id, id),
+          eq(cards.tenantId, tenantId),
+          eq(cards.isActive, false),
+          eq(cards.metadataRef, metadataRef),
+        ),
+      );
+  }
+
   async listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]> {
     return this.db
-      .select({ id: cards.id, tenantId: cards.tenantId, vaultRef: cards.vaultRef })
+      .select({
+        id: cards.id,
+        tenantId: cards.tenantId,
+        vaultRef: cards.vaultRef,
+        metadataRef: cards.metadataRef,
+      })
       .from(cards)
       .where(and(ne(cards.vaultRef, ''), afterId === null ? undefined : gt(cards.id, afterId)))
       .orderBy(asc(cards.id))
@@ -442,11 +505,12 @@ export class PostgresStore implements Store {
     cardId: string,
     from: string,
     to: string,
+    field: CardRefField = 'vaultRef',
   ): Promise<boolean> {
     const updated = await this.db
       .update(cards)
-      .set({ vaultRef: to })
-      .where(and(eq(cards.id, cardId), eq(cards.tenantId, tenantId), eq(cards.vaultRef, from)))
+      .set({ [field]: to })
+      .where(and(eq(cards.id, cardId), eq(cards.tenantId, tenantId), eq(cards[field], from)))
       .returning({ id: cards.id });
     return updated.length > 0;
   }
@@ -640,6 +704,7 @@ export class PostgresStore implements Store {
       .where(
         and(
           eq(cards.isActive, false),
+          isNull(cards.metadataRef),
           lt(cards.updatedAt, cutoff),
           notExists(mandateOfCard),
           notExists(tokenOfCard),

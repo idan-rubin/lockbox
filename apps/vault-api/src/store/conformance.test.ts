@@ -38,13 +38,7 @@ function card(tenantId: string, userId: string): CardRecord {
     brand: 'visa',
     expMonth: 12,
     expYear: 2099,
-    cardholderName: null,
-    email: null,
-    billingLine1: null,
-    billingCity: null,
-    billingState: null,
-    billingZip: null,
-    billingCountry: null,
+    metadataRef: null,
     isDefault: true,
     isActive: true,
     createdAt: now,
@@ -393,20 +387,31 @@ describe.each(impls)('Store vault references: %s', (_name, make) => {
     expect(pages.map((page) => page.length)).toEqual([2, 1]);
     const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1);
     expect(pages.flat()).toEqual(
-      kept.map(({ id, tenantId, vaultRef }) => ({ id, tenantId, vaultRef })).sort(byId),
+      kept
+        .map(({ id, tenantId, vaultRef, metadataRef }) => ({ id, tenantId, vaultRef, metadataRef }))
+        .sort(byId),
     );
   });
 
   it('replaces a vault reference only while the stored one still matches', async () => {
     const store = await make();
-    const c = { ...card(TENANT_A, 'user-1'), vaultRef: 'old' };
+    const c = { ...card(TENANT_A, 'user-1'), vaultRef: 'old', metadataRef: 'details' };
     await insertTestCard(store, c);
 
     expect(await store.replaceCardVaultRef(TENANT_B, c.id, 'old', 'new')).toBe(false);
     expect(await store.replaceCardVaultRef(TENANT_A, c.id, 'stale', 'new')).toBe(false);
     expect(await store.replaceCardVaultRef(TENANT_A, c.id, 'old', 'new')).toBe(true);
     expect(await store.replaceCardVaultRef(TENANT_A, c.id, 'old', 'newer')).toBe(false);
-    expect((await store.getCardByIdForTenant(TENANT_A, c.id))?.vaultRef).toBe('new');
+    expect(await store.replaceCardVaultRef(TENANT_A, c.id, 'new', 'next', 'metadataRef')).toBe(
+      false,
+    );
+    expect(await store.replaceCardVaultRef(TENANT_A, c.id, 'details', 'next', 'metadataRef')).toBe(
+      true,
+    );
+    expect(await store.getCardByIdForTenant(TENANT_A, c.id)).toMatchObject({
+      vaultRef: 'new',
+      metadataRef: 'next',
+    });
   });
 });
 

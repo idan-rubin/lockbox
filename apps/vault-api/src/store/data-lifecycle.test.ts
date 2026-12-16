@@ -100,16 +100,10 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     const card = cardRecord({
       tenantId: TENANT,
       vaultRef: 'vault-ref',
-      cardholderName: 'Test Cardholder',
-      email: 'cardholder@example.com',
-      billingLine1: '1 Example Street',
-      billingCity: 'Example City',
-      billingState: 'CA',
-      billingZip: '94105',
-      billingCountry: 'US',
+      metadataRef: 'metadata-ref',
       isDefault: true,
     });
-    const other = cardRecord({ tenantId: TENANT, cardholderName: 'Other Cardholder' });
+    const other = cardRecord({ tenantId: TENANT, metadataRef: 'other-ref' });
     await insertTestCard(store, card);
     await insertTestCard(store, other);
 
@@ -128,21 +122,32 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
       last4: '',
       expMonth: 0,
       expYear: 0,
-      cardholderName: null,
-      email: null,
-      billingLine1: null,
-      billingCity: null,
-      billingState: null,
-      billingZip: null,
-      billingCountry: null,
+      metadataRef: null,
     });
     expect(row?.createdAt.getTime()).toBe(card.createdAt.getTime());
     expect(await cardRow(other.id)).toMatchObject({
       isActive: true,
       last4: '4242',
       expMonth: 12,
-      cardholderName: 'Other Cardholder',
+      metadataRef: 'other-ref',
     });
+  });
+
+  it('keeps a pending remote delete through retention until the exact reference is cleared', async () => {
+    const { store } = await make();
+    const card = cardRecord({ tenantId: TENANT, metadataRef: 'external-ref' });
+    await insertTestCard(store, card);
+    await store.deactivateCard(TENANT, card.userId, card.id, 'external-ref');
+    const pending = { tenantId: TENANT, id: card.id, metadataRef: 'external-ref' };
+    expect(await store.listActiveCards(TENANT, card.userId)).toEqual([]);
+    await store.completeMetadataDelete({ ...pending, tenantId: randomUUID() });
+    await store.completeMetadataDelete({ ...pending, metadataRef: 'stale-ref' });
+    const future = new Date(Date.now() + 86_400_000);
+    expect(await store.purgeInactiveCards(future, 10)).toBe(0);
+    expect(await store.pendingMetadataDeletes(null, 10)).toEqual([pending]);
+    await store.completeMetadataDelete(pending);
+    expect(await store.pendingMetadataDeletes(null, 10)).toEqual([]);
+    expect(await store.purgeInactiveCards(future, 10)).toBe(1);
   });
 
   it('purges reveal tokens that expired before the cutoff, the oldest first', async () => {
@@ -235,7 +240,7 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     const { store, cardRow } = await make();
     const active = cardRecord({
       tenantId: TENANT,
-      cardholderName: 'Test Cardholder',
+      metadataRef: 'metadata-ref',
       createdAt: daysAfterCutoff(-400),
       updatedAt: daysAfterCutoff(-400),
     });
@@ -244,7 +249,7 @@ describe.each(impls)('Store data lifecycle: %s', (_name, make) => {
     expect(await store.purgeInactiveCards(CUTOFF, 5)).toBe(0);
     expect(await cardRow(active.id)).toMatchObject({
       isActive: true,
-      cardholderName: 'Test Cardholder',
+      metadataRef: 'metadata-ref',
     });
   });
 

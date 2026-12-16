@@ -72,18 +72,14 @@ export interface CardRecord {
   brand: string;
   expMonth: number;
   expYear: number;
-  cardholderName: string | null;
-  email: string | null;
-  billingLine1: string | null;
-  billingCity: string | null;
-  billingState: string | null;
-  billingZip: string | null;
-  billingCountry: string | null;
+  metadataRef: string | null;
   isDefault: boolean;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
+
+export type PendingMetadataDelete = Pick<CardRecord, 'tenantId' | 'id'> & { metadataRef: string };
 
 export type CardReservation = Pick<CardRecord, 'id' | 'tenantId' | 'userId'>;
 
@@ -119,12 +115,8 @@ export function hasCardCapacity(limits: CardLimits, counts: CardCounts) {
   );
 }
 
-/** A stored card's vault reference, as key maintenance reads it. */
-export interface CardVaultRef {
-  id: string;
-  tenantId: string;
-  vaultRef: string;
-}
+export type CardVaultRef = Pick<CardRecord, 'id' | 'tenantId' | 'vaultRef' | 'metadataRef'>;
+export type CardRefField = 'vaultRef' | 'metadataRef';
 
 export interface MandateRecord {
   id: string;
@@ -215,15 +207,27 @@ export interface Store {
   getDefaultCard(tenantId: string, userId: string): Promise<CardRecord | null>;
   setDefaultCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
   /**
-   * Delete a card: mark its row inactive and clear its vault reference, the cardholder's name,
-   * email and billing address, the last four digits and the expiry. The row itself stays until
-   * the retention purge. Copies in database logs and backups are not touched.
+   * Remove the card from use. Keep only a pending external metadata reference until
+   * the provider confirms deletion.
    */
-  deactivateCard(tenantId: string, userId: string, cardId: string): Promise<boolean>;
+  deactivateCard(
+    tenantId: string,
+    userId: string,
+    cardId: string,
+    pendingMetadataRef?: string | null,
+  ): Promise<boolean>;
+  pendingMetadataDeletes(afterId: string | null, limit: number): Promise<PendingMetadataDelete[]>;
+  completeMetadataDelete(pending: PendingMetadataDelete): Promise<void>;
   /** Key maintenance only: every tenant's cards that still hold a vault reference, by id. */
   listCardVaultRefs(afterId: string | null, limit: number): Promise<CardVaultRef[]>;
   /** Swap a card's vault reference, only while it still holds `from`. */
-  replaceCardVaultRef(tenantId: string, cardId: string, from: string, to: string): Promise<boolean>;
+  replaceCardVaultRef(
+    tenantId: string,
+    cardId: string,
+    from: string,
+    to: string,
+    field?: CardRefField,
+  ): Promise<boolean>;
 
   insertMandate(mandate: MandateRecord): Promise<void>;
   getMandate(tenantId: string, mandateId: string): Promise<MandateRecord | null>;

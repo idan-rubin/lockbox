@@ -686,6 +686,7 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
       'LOCKBOX_MAX_CARD_ROWS_PER_USER',
       'LOCKBOX_MAX_CARD_ROWS_PER_TENANT',
       'LOCKBOX_EXEC_TIMEOUT',
+      'LOCKBOX_VAULT_STARTUP_SECONDS',
     ]);
     // The example shows the service account sign-in, which takes no token.
     const set: Values = {
@@ -708,11 +709,18 @@ describe('the production examples and what a deploy takes', { timeout: 120_000 }
     }
 
     expect(box.deploy('prod', set).status).toBe(0);
-    const { LOCKBOX_EXEC_TIMEOUT: deadline, LOCKBOX_TRANSIT_TOKEN: token, ...passedOn } = set;
+    const {
+      LOCKBOX_EXEC_TIMEOUT: deadline,
+      LOCKBOX_VAULT_STARTUP_SECONDS: startup,
+      LOCKBOX_TRANSIT_TOKEN: token,
+      ...passedOn
+    } = set;
+    expect(startup).toBe('7200');
     expect(deadline).toBe('600');
     expect(token).toBeUndefined();
     expect(box.secret()).toMatchObject(passedOn);
     expect(Object.keys(box.secret())).not.toContain('LOCKBOX_EXEC_TIMEOUT');
+    expect(Object.keys(box.secret())).not.toContain('LOCKBOX_VAULT_STARTUP_SECONDS');
   });
 
   it('show in the example Secret only keys that a production deploy writes', () => {

@@ -190,7 +190,11 @@ export function publicV1Routes(deps: RouteDeps): FastifyPluginAsyncZod {
           deps.revocations,
           deps.clock(),
         );
-        return deps.service.listPaymentMethods(auth.tenantId, auth.userId);
+        return deps.service.listPaymentMethods(
+          auth.tenantId,
+          auth.userId,
+          requestContext(req, auth),
+        );
       },
     );
 

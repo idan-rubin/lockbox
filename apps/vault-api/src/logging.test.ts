@@ -29,7 +29,7 @@ beforeAll(async () => {
   // The tenant id is not a uuid, so the database refuses the statement.
   failedQuery = await db
     .insert(schema.cards)
-    .values(cardRecord({ id: randomUUID(), ...BOUND }))
+    .values({ ...cardRecord({ id: randomUUID() }), ...BOUND })
     .then(
       () => undefined,
       (err: unknown) => err,
@@ -232,6 +232,14 @@ describe('createLogger', () => {
     });
     expectNoQueryData(lines[1] ?? '');
     expect(JSON.parse(lines[1] ?? '')).toMatchObject({ err: { type: 'Error', code: '22P02' } });
+  });
+
+  it('redacts card and metadata references in structured logs', () => {
+    const { logger, lines } = capture({ NODE_ENV: 'development' });
+    const refs = { vaultRef: 'pan-marker', metadataRef: 'metadata-marker' };
+    logger.info({ ...refs, card: refs });
+    const redacted = { vaultRef: '[REDACTED]', metadataRef: '[REDACTED]' };
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({ ...redacted, card: redacted });
   });
 
   it('redacts user IDs even in structured fields outside the audit logger', () => {

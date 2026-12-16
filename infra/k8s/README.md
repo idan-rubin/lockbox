@@ -365,9 +365,9 @@ creation times. A reservation can belong to a save still in progress.
 node dist/admin.js list-card-reservations --tenant "$TENANT_ID"
 ```
 
-Drain in-flight saves. Use the provider's records for `<tenantId>:<cardId>:pan` and
-`<tenantId>:<cardId>:cvv` to confirm that neither object remains. Resolve any
-outstanding write or cleanup first. Pass the confirmation flag only after checking both objects.
+Drain in-flight saves. Check the provider's records for `<tenantId>:<cardId>:pan`,
+`<tenantId>:<cardId>:metadata` and `<tenantId>:<cardId>:cvv`. Resolve any outstanding
+write or cleanup. Pass the confirmation flag only once all three objects are gone.
 The command cannot query the provider by associated data.
 
 ```sh
@@ -438,11 +438,11 @@ does not start in production without the list.
      [Per-environment configuration](#per-environment-configuration) rules out
    - over a `provider-backed` vault, or before you
      [stop the vault](#when-to-stop-the-vault) for a switch from local keys to Transit,
-     a database move, a change to `REDIS_URL`, a session token format change or a
-     session signing key rotation
+     a database move, a change to `REDIS_URL`, a card metadata or session token format
+     change or a session signing key rotation
    - with a `LOCKBOX_TRUST_PROXY` or `VAULT_EGRESS` entry outside the limits under
      [Network policies](#network-policies)
-   - when a limit or `LOCKBOX_EXEC_TIMEOUT` is not a whole number from 1 up, or
+   - when a limit, `LOCKBOX_EXEC_TIMEOUT` or `LOCKBOX_VAULT_STARTUP_SECONDS` is not a positive integer, or
      `LOCKBOX_AUDIT_RETENTION_DAYS` is below 365
    - when it would lower a retention period that `lockbox-secrets` holds and
      `LOCKBOX_RETENTION_REDUCED=true` is not set
@@ -507,6 +507,8 @@ secret changes but before the rollout reads the new settings with the old image.
 Plan downtime for these production changes. Routine deploys can roll out with
 the vault running.
 
+- **First upgrade from plaintext card metadata.** Stop all old vault pods before the
+  schema migration. See [Upgrading card metadata](#upgrading-card-metadata).
 - **First upgrade from an earlier session token format.** The deploy checks the
   `lockbox/session-format` annotation on the vault pod template. If it is missing or
   differs from this release's format, stop the vault once before upgrading, even if
@@ -545,6 +547,58 @@ database copy before deploying. Allow time for both image builds. Applying the o
 restores the replica count.
 If the deploy fails before that point, the vault stays at zero replicas until you retry
 or restore the previous settings and scale it back up.
+
+### Upgrading card metadata
+
+Before running any command from this version against an existing database, stop
+the old pods as described above. The production deploy checks the
+`lockbox/card-metadata-format` annotation on the vault pod template. If it is
+missing or differs from the new version, deployment requires zero replicas and
+no remaining vault pods before and after the image builds. Migration `0003`
+blocks writes to the former plaintext columns. An older binary cannot save cards or read the new metadata.
+
+If you use an external vault, confirm it accepts the `metadata` classification,
+encrypts the JSON value and enforces the associated data
+`<tenantId>:<cardId>:metadata` on read. Allow one additional vault write per card
+with contact details and one read per such card when listing cards. Name reads
+share a five-second deadline and run at most 20 at a time per request.
+
+For migrations the external vault must honor the `Idempotency-Key` header
+across retries. Lockbox sends the card UUID. The same key must return the same
+live reference after a lost reply or a killed process. A confirmed delete must
+allow the key to create a new live record. Verify this behavior before upgrading.
+The API logs `card_metadata_write_started` and `card_metadata_write_committed`
+with the tenant and card IDs. If a start has no matching commit, check the stored
+reference and the provider before removing any object.
+
+On first startup the API checks its keys, seals existing names, email and billing
+details, clears the old fields and validates the database constraint before listening.
+Active cards keep older names and addresses even if they exceed current length
+limits or contain line breaks. New submissions still follow the current rules.
+The upgrade clears metadata on deleted cards. For active cards it omits fields
+that match the [card data checks](../../API.md#hosted-fields-and-card-management).
+The original CVV is unavailable for comparison. Each omission logs
+`card_metadata_field_omitted` with the tenant ID, card ID and field name.
+Field values stay out of the logs.
+
+The API processes up to four cards at once per replica, with one transaction per
+card. Each page logs its cumulative count as `card_metadata_migration_progress`.
+On shutdown, the API finishes the current batch before exiting. The deploy allows
+3,600 seconds until a successful vault rollout records `lockbox/card-metadata-migrated`
+on the Deployment. An interrupted upgrade keeps this allowance on retry. Subsequent
+rollouts use 300 seconds. Set `LOCKBOX_VAULT_STARTUP_SECONDS` in the deploy values file
+to adjust this for your card count and vault latency. The deploy sets the startup
+probe, progress deadline and rollout timeout together.
+
+If a row fails, `card_metadata_migration_failed` identifies the tenant and card.
+After a failed write to the database, the API locks the card again and checks
+its saved reference. If the card already uses the vault record, the API keeps it.
+Otherwise it holds the lock until deletion finishes so another replica cannot
+claim the record during cleanup. If the provider never returned a reference or you see
+`card_metadata_cleanup_unconfirmed`, reconcile the external vault using the IDs
+and associated data above. Restart with this version to resume. Committed rows
+stay migrated. Keep the old pods stopped and apply your retention policy to
+earlier database logs and backups separately.
 
 ### Before the first deploy over a vault that already stores cards
 
@@ -589,8 +643,8 @@ The deploy guards both:
 
   A failed check keeps the new pods from becoming ready. If you stopped the vault for
   this deploy, it stays unavailable until a pod becomes ready. A stored reference that
-  does not parse is logged as a warning. A startup probe allows these checks up to five
-  minutes.
+  does not parse is logged as a warning. The [startup window](#upgrading-card-metadata)
+  covers both key checks and migration.
 
 - After the rollout the deploy runs `verify-keys`, which checks every stored card. The deploy
   fails when the report counts a card as `unknown` or `unreadable`.
@@ -686,6 +740,10 @@ Steps:
    ```text
    {"command":"verify-keys","total":42,"current":0,"previous":42,"unknown":0,"unreadable":0,"unknownKeyIds":[]}
    ```
+
+   Both key commands count each card once. A card that still needs the previous
+   key for either its number or metadata counts as `previous` until both have moved.
+   An unknown key on either reference takes precedence.
 
    `unknown` counts cards whose reference does not parse or names a key the vault does not
    hold. `unreadable` counts cards that did not decrypt. Both must be `0`, and `verify-keys`

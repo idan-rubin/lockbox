@@ -63,6 +63,11 @@ describe('deploy.sh production cutovers', { timeout: 60_000 }, () => {
       running: { ...RUNNING.transit, LOCKBOX_DATABASE_MOVED: 'true' },
     },
     {
+      change: 'card metadata format',
+      held: live,
+      running: { ...RUNNING.transit, STUB_CARD_METADATA_FORMAT: '' },
+    },
+    {
       change: 'session token format',
       held: live,
       running: { ...RUNNING.transit, STUB_SESSION_FORMAT: '' },
@@ -127,6 +132,55 @@ describe('deploy.sh production cutovers', { timeout: 60_000 }, () => {
     expect(run.output).not.toContain(rotated);
     expect(run.calls).not.toContain(' apply ');
     expect(box.secret()).toEqual({ ...live, LOCKBOX_SESSION_SECRET: rotated });
+  });
+
+  it('checks the stopped vault again after building and gives old cards time to migrate', () => {
+    const box = sandbox();
+    box.liveSecret(live);
+    const run = box.deploy('prod', { ...stopped, STUB_CARD_METADATA_FORMAT: '' });
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain('index . "lockbox/card-metadata-format"');
+    expect(run.calls.lastIndexOf('get pods -n lockbox -l app=vault-api -o name')).toBeGreaterThan(
+      run.calls.lastIndexOf('docker push'),
+    );
+    expect(run.applied).toContain('lockbox/card-metadata-format: "vault-v1"');
+    expect(run.applied).toContain('failureThreshold: 721');
+    expect(run.applied).toContain('progressDeadlineSeconds: 3665');
+    expect(run.calls).toContain('rollout status deploy/vault-api --timeout=3725s');
+  });
+
+  it('keeps the migration deadline until a vault rollout has succeeded', () => {
+    const box = sandbox();
+    box.liveSecret(live);
+    const retry = { ...RUNNING.transit, STUB_METADATA_MIGRATED: '' };
+    const marker = 'annotate deployment/vault-api lockbox/card-metadata-migrated=vault-v1';
+    const failed = box.deploy('prod', { ...retry, STUB_ROLLOUT_FAIL: 'vault-api' });
+    expect(failed.status).toBe(1);
+    expect(failed.calls).not.toContain(marker);
+
+    const success = box.deploy('prod', retry);
+    expect(success.status).toBe(0);
+    expect(success.applied).toContain('failureThreshold: 721');
+    expect(success.calls.indexOf(marker)).toBeGreaterThan(
+      success.calls.indexOf('rollout status deploy/vault-api'),
+    );
+    const ordinary = box.deploy('prod', RUNNING.transit);
+    expect(ordinary.status).toBe(0);
+    expect(ordinary.applied).toContain('failureThreshold: 61');
+    expect(ordinary.calls).not.toContain(marker);
+  });
+
+  it('uses the configured startup time for both Kubernetes and the deploy', () => {
+    const box = sandbox();
+    box.liveSecret(live);
+    const run = box.deploy('prod', { ...RUNNING.transit, LOCKBOX_VAULT_STARTUP_SECONDS: '7200' });
+    expect(run.status).toBe(0);
+    expect(run.applied).toContain('failureThreshold: 1441');
+    expect(run.applied).toContain('progressDeadlineSeconds: 7265');
+    expect(run.calls).toContain('rollout status deploy/vault-api --timeout=7325s');
+    expect(
+      expectRefusal(live, { ...RUNNING.transit, LOCKBOX_VAULT_STARTUP_SECONDS: '1.5' }).output,
+    ).toContain('LOCKBOX_VAULT_STARTUP_SECONDS');
   });
 
   it('marks the new token format on the pod template after a stopped upgrade', () => {

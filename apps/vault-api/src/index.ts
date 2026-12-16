@@ -12,7 +12,7 @@ async function main(): Promise<void> {
   const redisErrors = new RedisErrorLog();
   const backends = await createBackends(config, redisErrors);
   await seedApiKeys(backends.store, config);
-  const { app, audit } = await buildApp({
+  const { app, audit, vault } = await buildApp({
     config,
     store: backends.store,
     cvv: backends.cvv,
@@ -20,6 +20,22 @@ async function main(): Promise<void> {
     revocations: backends.revocations,
     rateLimitRedis: backends.redis,
   });
+  const migration = new AbortController();
+  const stopMigration = () => migration.abort();
+  process.once('SIGINT', stopMigration);
+  process.once('SIGTERM', stopMigration);
+  try {
+    await backends.migrateCardMetadata?.(vault, app.log, migration.signal);
+  } finally {
+    process.off('SIGINT', stopMigration);
+    process.off('SIGTERM', stopMigration);
+  }
+  if (migration.signal.aborted) {
+    app.log.info('card_metadata_migration_stopped');
+    await app.close();
+    await backends.dispose();
+    return;
+  }
   redisErrors.logTo(app.log);
   if (config.LOCKBOX_ALLOW_LOCAL_KMS) {
     app.log.warn('local_kms_allowed_for_development');
@@ -51,7 +67,7 @@ async function main(): Promise<void> {
       if (!(await flushAdminAudits({ store: backends.store, audit }))) {
         app.log.error('admin_audit_delivery_failed');
       }
-      return purgeExpired({ store: backends.store, audit, logger: app.log }, new Date(), {
+      return purgeExpired({ store: backends.store, audit, vault, logger: app.log }, new Date(), {
         retentionDays: config.LOCKBOX_RETENTION_DAYS,
         auditRetentionDays: config.LOCKBOX_AUDIT_RETENTION_DAYS,
       });
