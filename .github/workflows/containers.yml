@@ -11,6 +11,7 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
+      - 'releases/**'
       - 'scripts/smoke-images.sh'
       - 'scripts/publish-images.sh'
   workflow_dispatch:
@@ -45,6 +46,8 @@ jobs:
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
             { echo 'Expected a stable version in X.Y.Z format.'; exit 1; }
           jq -e --arg v "$version" '.version == $v' apps/hosted-fields/package.json
+          [[ -s "releases/$version.md" ]] ||
+            { echo "Missing release notes for $version."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Require a matching tag and successful main CI for this commit
         if: github.event_name == 'workflow_dispatch'
@@ -86,7 +89,6 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build native images
         run: |
           for service in vault-api hosted-fields; do
@@ -155,30 +157,19 @@ jobs:
       contents: write
       packages: write
     steps:
-      # GitHub creates a missing environment without protection rules.
-      - name: Require independent approval for this container release
-        id: approval
+      - name: Require a fresh manual run by a repository administrator
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          # Approval history is shared across all attempts of a run.
           [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] ||
-            { echo "Start a new run for the same tag to request fresh approval."; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e --arg actor "$GITHUB_ACTOR" --arg trigger "$GITHUB_TRIGGERING_ACTOR" '
-              any(.[];
-                (.user.login // "" | ascii_downcase) as $reviewer |
-                .state == "approved" and
-                any(.environments[]; .name == "container-release") and
-                $reviewer != "" and $reviewer != ($actor | ascii_downcase) and
-                $reviewer != ($trigger | ascii_downcase)
-              )' ||
-            { echo "Require an independent reviewer to approve container-release for this run."; exit 1; }
+            { echo "Start a new manual run for the same tag."; exit 1; }
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          [[ "$permission" == admin ]] ||
+            { echo "A repository administrator must start the release."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Publish the verified artifacts and release
         env:
           GH_TOKEN: ${{ github.token }}

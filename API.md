@@ -1,9 +1,9 @@
 # Lockbox HTTP API
 
-Lockbox 0.2.0 serves six public endpoints under `/api/v1` and five hosted-fields
+Lockbox 0.3.0 serves six public endpoints under `/api/v1` and five hosted-fields
 endpoints under `/api/iframe`. Configure the vault origin without either prefix.
-Use the [upgrade checklist](infra/k8s/README.md#switch-to-the-v1-api) to switch
-existing installations. The previous public paths return HTTP 404.
+Upgrading from 0.2.0 requires a [card metadata migration](infra/k8s/README.md#upgrading-card-metadata).
+If you still use 0.1.x, follow the [v1 upgrade checklist](infra/k8s/README.md#switch-to-the-v1-api).
 
 ## Authentication
 

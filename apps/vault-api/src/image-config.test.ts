@@ -307,6 +307,26 @@ describe('the container release', () => {
   const publish = block(workflow, '  publish:');
   const steps = block(publish, '    steps:');
 
+  const authorization = '      - name: Require a fresh manual run by a repository administrator';
+
+  it('requires matching service versions and release notes before building images', () => {
+    const step = block(workflow, '      - name: Check both service versions');
+    const check = block(step, '        run: |').join('\n');
+    const dir = mkdtempSync(join(tmpdir(), 'lockbox-version-'));
+    try {
+      const output = join(dir, 'output');
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', check], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, GITHUB_OUTPUT: output },
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(readFileSync(output, 'utf8').trim()).toMatch(/^version=\d+\.\d+\.\d+$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('gates the only write job before checking out or publishing code', () => {
     expect(workflow.filter((line) => line.endsWith(': write'))).toEqual([
       '      contents: write',
@@ -321,44 +341,45 @@ describe('the container release', () => {
     expect(publish).toContain('    needs: [version, package]');
     expect(publish).toContain('      contents: write');
     expect(publish).toContain('      packages: write');
-    const firstStep = steps.find((line) => line.startsWith('      - '));
-    expect(block(steps, firstStep ?? '')).toContain('        id: approval');
+    expect(steps.find((line) => line.startsWith('      - '))).toBe(authorization);
     expect(steps).toContain('        run: bash scripts/publish-images.sh');
   });
 
   it.each([
-    ['no reviews', [], 1],
-    ['a rejection', [{ state: 'rejected', environments: [{ name: 'container-release' }] }], 1],
-    ['another environment', [approval('wallet-release')], 1],
-    ['the release initiator', [approval('container-release', 'Publisher')], 1],
-    ['the rerun initiator', [approval('container-release', 'operator')], 1],
-    ['an independent reviewer', [approval('container-release')], 0],
-  ] as const)('checks the run’s approval history with %s', (_label, reviews, expected) => {
-    const result = checkApproval('1', reviews);
-    expect(result.stderr).toContain('api repos/test/lockbox/actions/runs/42/approvals');
-    expect(result.status, result.stderr).toBe(expected);
-  });
+    ['admin', 0],
+    ['write', 1],
+    ['read', 1],
+    ['none', 1],
+    ['', 1],
+  ] as const)(
+    'checks the manual publisher’s repository permission (%s)',
+    (permission, expected) => {
+      const result = checkPublisher('1', permission);
+      expect(result.stderr).toContain(
+        'api repos/test/lockbox/collaborators/publisher/permission --jq .permission',
+      );
+      expect(result.status, result.stderr).toBe(expected);
+    },
+  );
 
-  it('refuses a rerun before reading the original approval, even when only publish is retried', () => {
-    const result = checkApproval('2', [approval('container-release')]);
+  it('rejects a rerun before checking permissions, even when only publish is retried', () => {
+    const result = checkPublisher('2', 'admin');
     expect(result.status).toBe(1);
-    expect(result.stderr).not.toContain('/approvals');
-    expect(result.stdout).toContain('Start a new run');
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('Start a new manual run');
   });
 
-  function checkApproval(attempt: string, reviews: readonly unknown[]) {
-    const gate = block(steps, '        run: |').join('\n');
-    const gh = 'gh() { echo "$*" >&2; echo "$REVIEWS"; }';
+  function checkPublisher(attempt: string, permission: string) {
+    const gate = block(block(steps, authorization), '        run: |').join('\n');
+    const gh = 'gh() { echo "$*" >&2; echo "$PERMISSION"; }';
     return spawnSync('bash', ['-eo', 'pipefail', '-c', gh + '\n' + gate], {
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
         GITHUB_REPOSITORY: 'test/lockbox',
-        GITHUB_RUN_ID: '42',
         GITHUB_RUN_ATTEMPT: attempt,
         GITHUB_ACTOR: 'publisher',
-        GITHUB_TRIGGERING_ACTOR: 'operator',
-        REVIEWS: JSON.stringify(reviews),
+        PERMISSION: permission,
       },
     });
   }
@@ -426,10 +447,6 @@ describe('the container release', () => {
       }
     },
   );
-
-  function approval(name: string, login = 'reviewer') {
-    return { state: 'approved', environments: [{ name }], user: { login } };
-  }
 });
 
 describe('the image scan in CI', () => {

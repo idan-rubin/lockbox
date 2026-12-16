@@ -85,6 +85,11 @@ Keep the card number, CVV, and reveal token out of agent prompts, tool results, 
 
 ## Integration
 
+Upgrading from 0.2.0? The API paths and wallet SDK stay the same. Lockbox 0.3.0
+moves saved contact details into the vault. **Stop all old vault pods before
+the first startup.** Follow the [migration guide](infra/k8s/README.md#upgrading-card-metadata)
+and review the [release notes](releases/0.3.0.md).
+
 Upgrading from 0.1.x? Lockbox 0.2.0 moves all six public endpoints from `/api/v2` to
 `/api/v1`. Update your backend and wallet SDK together with the vault. The old paths
 return 404. Request bodies, response fields and `/api/iframe` routes stay the same.
@@ -174,7 +179,7 @@ different environments.
 We use [Claude Code’s Security Guidance plugin](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance)
 to review changes during development. [OpenAI Daybreak Defense Factory](https://help.openai.com/en/articles/20001107-codex-security)
 automatically scans new commits to `main`. Daybreak reported no findings for the
-[scanned release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052).
+[0.2.0 release commit](https://github.com/idan-rubin/lockbox/commit/5f50e1bf5512f26fb6c753922a2ea850645ab052).
 
 > [!IMPORTANT]
 > A tenant secret key can access that tenant's stored cards. Your backend must verify
