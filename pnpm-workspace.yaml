@@ -7,7 +7,7 @@ packages:
 catalog:
   # Packages use TypeScript 7 for type checks. The root keeps TypeScript 5
   # for tsup and typescript-eslint, which still require the JavaScript compiler API.
-  typescript: ^7.0.2
+  typescript: ^6.0.3
   tsup: ^9.0.0
   vitest: ^5.1.2
   '@vitest/coverage-v8': ^5.1.2
