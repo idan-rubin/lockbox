@@ -522,14 +522,14 @@ describe('the datastores of the local overlay', () => {
   const DATASTORES = [
     {
       name: 'vault-postgres',
-      image: /^image: postgres:16-alpine@sha256:[0-9a-f]{64}$/,
+      image: /^image: postgres:19-alpine@sha256:[0-9a-f]{64}$/,
       user: 70,
       group: 70,
       writable: ['/var/lib/postgresql/data', '/var/run/postgresql'],
     },
     {
       name: 'vault-redis',
-      image: /^image: redis:7-alpine@sha256:[0-9a-f]{64}$/,
+      image: /^image: redis:8-alpine@sha256:[0-9a-f]{64}$/,
       user: 999,
       group: 1000,
       writable: ['/data'],
@@ -542,6 +542,13 @@ describe('the datastores of the local overlay', () => {
       expect(images).toHaveLength(1);
       expect(images[0]).toMatch(image);
     }
+  });
+
+  it('keeps PGDATA inside the writable PostgreSQL data volume', () => {
+    const env = settings(block(deployment('vault-postgres'), '          env:'));
+    expect(env.filter((line) => /\bPGDATA\b/.test(line))).toEqual([
+      '- { name: PGDATA, value: /var/lib/postgresql/data/pgdata }',
+    ]);
   });
 
   it('run as the unprivileged user of their image, with the restrictions of the vault pods', () => {
