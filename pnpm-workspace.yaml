@@ -5,9 +5,9 @@ packages:
 
 # Shared dependency versions (pnpm catalog) — single source of truth for tooling/runtime versions.
 catalog:
-  # Packages use TypeScript 7 for type checks. The root keeps TypeScript 5
+  # Packages use TypeScript 7 for type checks. The root keeps TypeScript 6
   # for tsup and typescript-eslint, which still require the JavaScript compiler API.
-  typescript: ^6.0.3
+  typescript: ^7.0.2
   tsup: ^9.0.0
   vitest: ^5.1.2
   '@vitest/coverage-v8': ^5.1.2

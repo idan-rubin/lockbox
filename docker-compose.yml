@@ -7,7 +7,7 @@
 # Base images are pinned by digest (Dependabot's docker-compose ecosystem keeps them current).
 services:
   postgres:
-    image: postgres:17-alpine@sha256:dc17045ccfd343b49600570ea734b9c4991cf1c3f3302e67df51e3b402dd55c4
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: lockbox
       # Dev-only password; override via .env. Never reuse outside local dev.
