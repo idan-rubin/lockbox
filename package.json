@@ -34,7 +34,7 @@
     "prettier": "^3.10.3",
     "tsup": "catalog:",
     "turbo": "^2.11.17",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "typescript-eslint": "^8.77.0"
   },
   "lint-staged": {
